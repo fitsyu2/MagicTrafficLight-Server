@@ -14,8 +14,5 @@ Package.resolved
 # Railway
 .railway/
 
-# Large video files only (keep small samples for deployment)
-sample_1920x1080.yuv
-
 # Log files
 *.log
