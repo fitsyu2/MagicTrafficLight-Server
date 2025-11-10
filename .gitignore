@@ -1,0 +1,21 @@
+# Build products and dependencies
+.build/
+Packages/
+Package.resolved
+
+# Xcode
+*.xcodeproj
+*.xcworkspace
+*.swiftpm
+
+# macOS
+.DS_Store
+
+# Railway
+.railway/
+
+# Large video files only (keep small samples for deployment)
+sample_1920x1080.yuv
+
+# Log files
+*.log

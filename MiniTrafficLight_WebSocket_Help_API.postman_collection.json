@@ -1,0 +1,391 @@
+{
+	"info": {
+		"_postman_id": "a1b2c3d4-e5f6-7890-1234-567890abcdef",
+		"name": "MiniTrafficLight WebSocket Help API",
+		"description": "Complete test suite for the MiniTrafficLight help request WebSocket API. Tests both new enhanced features and iOS legacy compatibility.",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+		"_exporter_id": "12345678"
+	},
+	"item": [
+		{
+			"name": "HTTP Endpoints",
+			"item": [
+				{
+					"name": "Get Help Status",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Response has correct structure\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData).to.have.property('connected_users');",
+									"    pm.expect(jsonData).to.have.property('pending_requests');",
+									"    pm.expect(jsonData.connected_users).to.be.a('number');",
+									"    pm.expect(jsonData.pending_requests).to.be.a('number');",
+									"});",
+									"",
+									"pm.test(\"Store status data\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.environment.set('current_connected_users', jsonData.connected_users);",
+									"    pm.environment.set('current_pending_requests', jsonData.pending_requests);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Accept",
+								"value": "application/json"
+							}
+						],
+						"url": {
+							"raw": "{{base_url}}/help/status",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"help",
+								"status"
+							]
+						},
+						"description": "Get current help system status including connected users and pending requests."
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "WebSocket Basic Tests",
+			"item": [
+				{
+					"name": "Connect and Welcome",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Connection established\", function () {",
+									"    pm.expect(pm.response.code).to.equal(101);",
+									"});",
+									"",
+									"// Note: WebSocket welcome message testing requires manual verification",
+									"// Expected message: {\"type\":\"welcome\",\"data\":{\"connected_users\":1,\"pending_requests\":0}}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Connection",
+								"value": "Upgrade"
+							},
+							{
+								"key": "Upgrade",
+								"value": "websocket"
+							},
+							{
+								"key": "Sec-WebSocket-Key",
+								"value": "dGhlIHNhbXBsZSBub25jZQ=="
+							},
+							{
+								"key": "Sec-WebSocket-Version",
+								"value": "13"
+							}
+						],
+						"url": {
+							"raw": "{{ws_url}}/ws/help",
+							"host": [
+								"{{ws_url}}"
+							],
+							"path": [
+								"ws",
+								"help"
+							]
+						},
+						"description": "Establish WebSocket connection and receive welcome message."
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "iOS Legacy Compatibility",
+			"item": [
+				{
+					"name": "User Joined Message",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{ws_url}}/ws/help",
+							"host": [
+								"{{ws_url}}"
+							],
+							"path": [
+								"ws",
+								"help"
+							]
+						},
+						"description": "Test iOS legacy user_joined message format.\n\nWebSocket Message to Send:\n```json\n{\"type\":\"user_joined\",\"data\":{\"userId\":\"postman-ios-user\"}}\n```\n\nExpected Response:\n```json\n{\"type\":\"user_joined_ack\",\"data\":{\"ok\":\"true\"}}\n```"
+					},
+					"response": []
+				},
+				{
+					"name": "iOS Help Request (Legacy)",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{ws_url}}/ws/help",
+							"host": [
+								"{{ws_url}}"
+							],
+							"path": [
+								"ws",
+								"help"
+							]
+						},
+						"description": "Test iOS legacy help_request message format.\n\nWebSocket Message to Send:\n```json\n{\"type\":\"help_request\",\"data\":{\"from\":\"iOS User\",\"message\":\"needs navigation help\",\"id\":\"ios-123\"}}\n```\n\nExpected Responses (both sent):\n```json\n{\"type\":\"help_submitted\",\"data\":{\"success\":true,\"requestId\":\"uuid-here\",\"message\":\"Help request submitted successfully\"}}\n{\"type\":\"help_request_response\",\"data\":{\"status\":\"submitted\",\"requestId\":\"uuid-here\",\"message\":\"Help request submitted successfully\"}}\n```"
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "New API Features",
+			"item": [
+				{
+					"name": "Ping Test",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{ws_url}}/ws/help",
+							"host": [
+								"{{ws_url}}"
+							],
+							"path": [
+								"ws",
+								"help"
+							]
+						},
+						"description": "Test ping/pong functionality.\n\nWebSocket Message to Send:\n```json\n{\"type\":\"ping\"}\n```\n\nExpected Response:\n```json\n{\"type\":\"pong\",\"data\":{\"ok\":true}}\n```"
+					},
+					"response": []
+				},
+				{
+					"name": "Status Request",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{ws_url}}/ws/help",
+							"host": [
+								"{{ws_url}}"
+							],
+							"path": [
+								"ws",
+								"help"
+							]
+						},
+						"description": "Get current status via WebSocket.\n\nWebSocket Message to Send:\n```json\n{\"type\":\"status\"}\n```\n\nExpected Response:\n```json\n{\"type\":\"status\",\"data\":{\"connected_users\":1,\"pending_requests\":0}}\n```"
+					},
+					"response": []
+				},
+				{
+					"name": "Submit Help Request (iOS Legacy Format)",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{ws_url}}/ws/help",
+							"host": [
+								"{{ws_url}}"
+							],
+							"path": [
+								"ws",
+								"help"
+							]
+						},
+						"description": "Submit help request using iOS legacy format (recommended).\n\nWebSocket Message to Send:\n```json\n{\"type\":\"help_request\",\"data\":{\"from\":\"Postman User\",\"message\":\"needs navigation help\",\"id\":\"postman-123\"}}\n```\n\nExpected Responses (both sent for compatibility):\n```json\n{\"type\":\"help_submitted\",\"data\":{\"success\":true,\"requestId\":\"uuid-generated\",\"message\":\"Help request submitted successfully\"}}\n{\"type\":\"help_request_response\",\"data\":{\"status\":\"submitted\",\"requestId\":\"uuid-generated\",\"message\":\"Help request submitted successfully\"}}\n```\n\n**Note:** This is now the primary way to submit help requests. The system automatically generates IDs."
+					},
+					"response": []
+				},
+				{
+					"name": "List Pending Requests",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{ws_url}}/ws/help",
+							"host": [
+								"{{ws_url}}"
+							],
+							"path": [
+								"ws",
+								"help"
+							]
+						},
+						"description": "List all pending help requests.\n\nWebSocket Message to Send:\n```json\n{\"type\":\"list_requests\"}\n```\n\nExpected Response:\n```json\n{\"type\":\"pending_requests\",\"data\":[{\"id\":\"uuid\",\"requesterInfo\":\"...\",\"timestamp\":\"2025-11-09T...\"}]}\n```"
+					},
+					"response": []
+				},
+				{
+					"name": "Accept Any Help Request (Simplified)",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{ws_url}}/ws/help",
+							"host": [
+								"{{ws_url}}"
+							],
+							"path": [
+								"ws",
+								"help"
+							]
+						},
+						"description": "Accept any pending help request (FIFO - first in, first out).\n\nWebSocket Message to Send:\n```json\n{\"type\":\"accept_help\",\"data\":{\"helperInfo\":\"Postman helper offering assistance\"}}\n```\n\n**Note:** No requestId required! The system automatically accepts the oldest pending request.\n\nExpected Response:\n```json\n{\"type\":\"help_accepted\",\"data\":{\"success\":true,\"requestId\":\"auto-selected-uuid\",\"helperInfo\":\"Postman helper offering assistance\",\"message\":\"Help request accepted successfully\"}}\n```\n\nIf no requests are pending:\n```json\n{\"type\":\"help_accepted\",\"data\":{\"success\":false,\"requestId\":null,\"helperInfo\":null,\"message\":\"No pending help requests\"}}\n```"
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "Error Handling Tests",
+			"item": [
+				{
+					"name": "Invalid Message Type",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{ws_url}}/ws/help",
+							"host": [
+								"{{ws_url}}"
+							],
+							"path": [
+								"ws",
+								"help"
+							]
+						},
+						"description": "Test error handling for unknown message types.\n\nWebSocket Message to Send:\n```json\n{\"type\":\"unknown_command\"}\n```\n\nExpected Response:\n```json\n{\"type\":\"error\",\"data\":{\"error\":\"unknown_type\"}}\n```"
+					},
+					"response": []
+				},
+				{
+					"name": "Missing Helper Info",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{ws_url}}/ws/help",
+							"host": [
+								"{{ws_url}}"
+							],
+							"path": [
+								"ws",
+								"help"
+							]
+						},
+						"description": "Test error handling for missing helper information.\n\nWebSocket Message to Send:\n```json\n{\"type\":\"accept_help\",\"data\":{}}\n```\n\nExpected Response:\n```json\n{\"type\":\"error\",\"data\":{\"error\":\"missing_helper_info\"}}\n```"
+					},
+					"response": []
+				},
+				{
+					"name": "Accept When No Requests Pending",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{ws_url}}/ws/help",
+							"host": [
+								"{{ws_url}}"
+							],
+							"path": [
+								"ws",
+								"help"
+							]
+						},
+						"description": "Test accepting help when no requests are pending.\n\nWebSocket Message to Send:\n```json\n{\"type\":\"accept_help\",\"data\":{\"helperInfo\":\"Helper with no requests to help\"}}\n```\n\nExpected Response:\n```json\n{\"type\":\"help_accepted\",\"data\":{\"success\":false,\"requestId\":null,\"helperInfo\":null,\"message\":\"No pending help requests\"}}\n```"
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "Complete Flow Test",
+			"item": [
+				{
+					"name": "Full Help Request Workflow",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{ws_url}}/ws/help",
+							"host": [
+								"{{ws_url}}"
+							],
+							"path": [
+								"ws",
+								"help"
+							]
+						},
+						"description": "Complete test workflow demonstrating the simplified help request lifecycle.\n\n## Test Sequence:\n\n1. **Connect**: Receive welcome message\n2. **Status Check**: `{\"type\":\"status\"}`\n3. **Submit Request**: `{\"type\":\"help_request\",\"data\":{\"from\":\"E2E User\",\"message\":\"End-to-end test\",\"id\":\"e2e-123\"}}`\n4. **List Requests**: `{\"type\":\"list_requests\"}` (should show 1 pending)\n5. **Accept Any Request**: `{\"type\":\"accept_help\",\"data\":{\"helperInfo\":\"E2E Test Helper\"}}` (no ID needed!)\n6. **Final Status**: `{\"type\":\"status\"}` (pending should be 0)\n\n## Expected Flow:\n- Initial status: `{connected_users: 1, pending_requests: 0}`\n- After submit: `{connected_users: 1, pending_requests: 1}`\n- After accept: `{connected_users: 1, pending_requests: 0}`\n\n## Key Simplification:\n- **No ID tracking needed!** The system automatically accepts the oldest pending request.\n- Uses iOS-compatible `help_request` format.\n- FIFO (First In, First Out) queue management."
+					},
+					"response": []
+				}
+			]
+		}
+	],
+	"event": [
+		{
+			"listen": "prerequest",
+			"script": {
+				"type": "text/javascript",
+				"exec": [
+					"// Set default values if not already set",
+					"if (!pm.environment.get('base_url')) {",
+					"    pm.environment.set('base_url', 'https://magictrafficlight-production.up.railway.app');",
+					"}",
+					"",
+					"if (!pm.environment.get('ws_url')) {",
+					"    pm.environment.set('ws_url', 'wss://magictrafficlight-production.up.railway.app');",
+					"}"
+				]
+			}
+		}
+	],
+	"variable": [
+		{
+			"key": "base_url",
+			"value": "https://magictrafficlight-production.up.railway.app",
+			"type": "string",
+			"description": "Base URL for HTTP endpoints"
+		},
+		{
+			"key": "ws_url",
+			"value": "wss://magictrafficlight-production.up.railway.app",
+			"type": "string", 
+			"description": "WebSocket base URL"
+		},
+		{
+			"key": "test_request_id",
+			"value": "",
+			"type": "string",
+			"description": "Stores request ID from help submissions for testing accept flow"
+		}
+	]
+}
