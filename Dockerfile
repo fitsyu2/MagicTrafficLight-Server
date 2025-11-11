@@ -1,5 +1,5 @@
 # Use Swift official image for runtime (includes Swift libraries)
-FROM swift:5.9-jammy
+FROM swift:5.10-jammy
 
 # Set working directory
 WORKDIR /app
