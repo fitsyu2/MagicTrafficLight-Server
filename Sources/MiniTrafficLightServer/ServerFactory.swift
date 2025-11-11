@@ -46,6 +46,94 @@ public func createApplication() -> some ApplicationProtocol {
     // HTTP router (BasicWebSocketRequestContext so it can handle ws upgrades)
     let httpRouter = Router(context: BasicWebSocketRequestContext.self)
 
+    // Root endpoint - API Documentation
+    httpRouter.get("/") { _, _ -> Response in
+        let apiDoc = """
+MagicTrafficLight API
+
+Simple WebSocket API for help requests and traffic light control.
+
+Endpoints:
+* GET /help/status - Get system status  
+* WS /ws/help - WebSocket for help requests
+
+WebSocket Message Types:
+* help_request - Submit help request
+* accept_help - Accept help request  
+* status - Get system status
+* clear_requests - Clear all requests
+* list_requests - List all requests
+
+Sample Help Request Flow:
+
+1. Submit Help Request
+{
+  "type": "help_request",
+  "data": {
+    "from": "user-id",
+    "message": "Help needed",
+    "location": {
+      "latitude": 37.7749,
+      "longitude": -122.4194,
+      "accuracy": 5.0,
+      "timestamp": "2025-11-11T22:15:00Z"
+    },
+    "route": {
+      "isNavigating": true,
+      "currentStepIndex": 2,
+      "totalSteps": 5,
+      "waypoints": [...],
+      "destination": {...}
+    },
+    "deviceInfo": {
+      "model": "iPhone 15 Pro",
+      "systemVersion": "17.0",
+      "appVersion": "1.0.0"
+    }
+  }
+}
+
+2. Receive Help Request (traffic controller)
+{
+  "type": "list_requests",
+  "data": [
+    {
+      "from": "user-id",
+      "message": "Help needed", 
+      "location": { ... },
+      "route": { ... },
+      "deviceInfo": { ... }
+    }
+  ]
+}
+
+3. Accept Help Request
+{
+  "type": "accept_help",
+  "data": {
+    "from": "controller-id",
+    "requestId": "request-id"
+  }
+}
+
+4. Notification to iOS client
+{
+  "type": "help_accepted",
+  "data": {
+    "acceptedBy": "controller-id",
+    "requestId": "request-id"
+  }
+}
+
+See Postman collection for more examples.
+"""
+        
+        var buffer = ByteBufferAllocator().buffer(capacity: apiDoc.utf8.count)
+        buffer.writeString(apiDoc)
+        logger.info("serving API documentation")
+        return Response(status: .ok, headers: [.contentType: "text/plain; charset=utf-8"], body: .init(byteBuffer: buffer))
+    }
+
     // Status endpoint
     httpRouter.get("help/status") { _, _ -> Response in
         let snapshot = await helpState.snapshot()
