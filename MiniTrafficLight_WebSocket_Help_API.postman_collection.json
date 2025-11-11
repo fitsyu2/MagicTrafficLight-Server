@@ -85,27 +85,11 @@
 						}
 					],
 					"request": {
-						"method": "GET",
-						"header": [
-							{
-								"key": "Connection",
-								"value": "Upgrade"
-							},
-							{
-								"key": "Upgrade",
-								"value": "websocket"
-							},
-							{
-								"key": "Sec-WebSocket-Key",
-								"value": "dGhlIHNhbXBsZSBub25jZQ=="
-							},
-							{
-								"key": "Sec-WebSocket-Version",
-								"value": "13"
-							}
-						],
+						"method": "WS",
+						"header": [],
 						"url": {
 							"raw": "{{ws_url}}/ws/help",
+							"protocol": "wss",
 							"host": [
 								"{{ws_url}}"
 							],
@@ -114,7 +98,7 @@
 								"help"
 							]
 						},
-						"description": "Establish WebSocket connection and receive welcome message."
+						"description": "Establish WebSocket connection and receive welcome message. Use Postman's WebSocket interface."
 					},
 					"response": []
 				}
@@ -126,10 +110,11 @@
 				{
 					"name": "User Joined Message",
 					"request": {
-						"method": "GET",
+						"method": "WS",
 						"header": [],
 						"url": {
 							"raw": "{{ws_url}}/ws/help",
+							"protocol": "wss",
 							"host": [
 								"{{ws_url}}"
 							],
@@ -145,10 +130,11 @@
 				{
 					"name": "iOS Help Request (Legacy)",
 					"request": {
-						"method": "GET",
+						"method": "WS",
 						"header": [],
 						"url": {
 							"raw": "{{ws_url}}/ws/help",
+							"protocol": "wss",
 							"host": [
 								"{{ws_url}}"
 							],
@@ -169,10 +155,11 @@
 				{
 					"name": "Ping Test",
 					"request": {
-						"method": "GET",
+						"method": "WS",
 						"header": [],
 						"url": {
 							"raw": "{{ws_url}}/ws/help",
+							"protocol": "wss",
 							"host": [
 								"{{ws_url}}"
 							],
@@ -188,10 +175,11 @@
 				{
 					"name": "Status Request",
 					"request": {
-						"method": "GET",
+						"method": "WS",
 						"header": [],
 						"url": {
 							"raw": "{{ws_url}}/ws/help",
+							"protocol": "wss",
 							"host": [
 								"{{ws_url}}"
 							],
@@ -207,10 +195,11 @@
 				{
 					"name": "Submit Help Request (iOS Legacy Format)",
 					"request": {
-						"method": "GET",
+						"method": "WS",
 						"header": [],
 						"url": {
 							"raw": "{{ws_url}}/ws/help",
+							"protocol": "wss",
 							"host": [
 								"{{ws_url}}"
 							],
@@ -224,12 +213,33 @@
 					"response": []
 				},
 				{
-					"name": "List Pending Requests",
+					"name": "Submit Enhanced Help Request (with Route Data)",
 					"request": {
-						"method": "GET",
+						"method": "WS",
 						"header": [],
 						"url": {
 							"raw": "{{ws_url}}/ws/help",
+							"protocol": "wss",
+							"host": [
+								"{{ws_url}}"
+							],
+							"path": [
+								"ws",
+								"help"
+							]
+						},
+						"description": "Submit enhanced help request with complete navigation route waypoints and location data.\n\nWebSocket Message to Send:\n```json\n{\n  \"type\": \"help_request\",\n  \"data\": {\n    \"from\": \"test-ios-user-123\",\n    \"message\": \"Help needed - stuck at traffic light with navigation active\",\n    \"location\": {\n      \"latitude\": 37.7749,\n      \"longitude\": -122.4194,\n      \"accuracy\": 5.0,\n      \"timestamp\": \"2025-11-11T22:15:00Z\"\n    },\n    \"route\": {\n      \"isNavigating\": true,\n      \"currentStepIndex\": 2,\n      \"totalSteps\": 5,\n      \"remainingDistance\": 1200.0,\n      \"estimatedTimeRemaining\": 180.0,\n      \"waypoints\": [\n        {\n          \"stepIndex\": 0,\n          \"latitude\": 37.7749,\n          \"longitude\": -122.4194,\n          \"instructions\": \"Head north on Market St\",\n          \"distance\": 250.0,\n          \"isCurrentStep\": false\n        },\n        {\n          \"stepIndex\": 1,\n          \"latitude\": 37.7760,\n          \"longitude\": -122.4180,\n          \"instructions\": \"Turn right onto Van Ness Ave\",\n          \"distance\": 400.0,\n          \"isCurrentStep\": false\n        },\n        {\n          \"stepIndex\": 2,\n          \"latitude\": 37.7790,\n          \"longitude\": -122.4210,\n          \"instructions\": \"Continue straight through traffic light\",\n          \"distance\": 300.0,\n          \"isCurrentStep\": true\n        }\n      ],\n      \"destination\": {\n        \"name\": \"Golden Gate Park\",\n        \"latitude\": 37.7830,\n        \"longitude\": -122.4250,\n        \"address\": \"Golden Gate Park, San Francisco, CA\"\n      }\n    },\n    \"deviceInfo\": {\n      \"model\": \"iPhone 15 Pro\",\n      \"systemVersion\": \"17.0\",\n      \"appVersion\": \"1.0.0\"\n    }\n  }\n}\n```\n\n**Features:** Complete navigation context with waypoints, GPS location, and device info for traffic controllers."
+					},
+					"response": []
+				},
+				{
+					"name": "List Pending Requests",
+					"request": {
+						"method": "WS",
+						"header": [],
+						"url": {
+							"raw": "{{ws_url}}/ws/help",
+							"protocol": "wss",
 							"host": [
 								"{{ws_url}}"
 							],
@@ -245,10 +255,11 @@
 				{
 					"name": "Accept Any Help Request (Simplified)",
 					"request": {
-						"method": "GET",
+						"method": "WS",
 						"header": [],
 						"url": {
 							"raw": "{{ws_url}}/ws/help",
+							"protocol": "wss",
 							"host": [
 								"{{ws_url}}"
 							],
@@ -269,10 +280,11 @@
 				{
 					"name": "Invalid Message Type",
 					"request": {
-						"method": "GET",
+						"method": "WS",
 						"header": [],
 						"url": {
 							"raw": "{{ws_url}}/ws/help",
+							"protocol": "wss",
 							"host": [
 								"{{ws_url}}"
 							],
@@ -288,10 +300,11 @@
 				{
 					"name": "Missing Helper Info",
 					"request": {
-						"method": "GET",
+						"method": "WS",
 						"header": [],
 						"url": {
 							"raw": "{{ws_url}}/ws/help",
+							"protocol": "wss",
 							"host": [
 								"{{ws_url}}"
 							],
@@ -307,10 +320,11 @@
 				{
 					"name": "Accept When No Requests Pending",
 					"request": {
-						"method": "GET",
+						"method": "WS",
 						"header": [],
 						"url": {
 							"raw": "{{ws_url}}/ws/help",
+							"protocol": "wss",
 							"host": [
 								"{{ws_url}}"
 							],
@@ -331,10 +345,11 @@
 				{
 					"name": "Full Help Request Workflow",
 					"request": {
-						"method": "GET",
+						"method": "WS",
 						"header": [],
 						"url": {
 							"raw": "{{ws_url}}/ws/help",
+							"protocol": "wss",
 							"host": [
 								"{{ws_url}}"
 							],
@@ -358,11 +373,11 @@
 				"exec": [
 					"// Set default values if not already set",
 					"if (!pm.environment.get('base_url')) {",
-					"    pm.environment.set('base_url', 'https://magictrafficlight-production.up.railway.app');",
+					"    pm.environment.set('base_url', 'https://magictrafficlight-production-b5ed.up.railway.app');",
 					"}",
 					"",
 					"if (!pm.environment.get('ws_url')) {",
-					"    pm.environment.set('ws_url', 'wss://magictrafficlight-production.up.railway.app');",
+					"    pm.environment.set('ws_url', 'wss://magictrafficlight-production-b5ed.up.railway.app');",
 					"}"
 				]
 			}
@@ -371,13 +386,13 @@
 	"variable": [
 		{
 			"key": "base_url",
-			"value": "https://magictrafficlight-production.up.railway.app",
+			"value": "https://magictrafficlight-production-b5ed.up.railway.app",
 			"type": "string",
 			"description": "Base URL for HTTP endpoints"
 		},
 		{
 			"key": "ws_url",
-			"value": "wss://magictrafficlight-production.up.railway.app",
+			"value": "wss://magictrafficlight-production-b5ed.up.railway.app",
 			"type": "string", 
 			"description": "WebSocket base URL"
 		},
