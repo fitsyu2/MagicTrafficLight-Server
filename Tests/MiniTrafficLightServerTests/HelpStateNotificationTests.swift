@@ -76,12 +76,13 @@ final class HelpStateNotificationTests: XCTestCase {
     
     func testNoRequestsToAccept() async throws {
         // Test behavior when trying to accept help request when none are pending
+        // 🆕 With unconditional acceptance, this should now succeed
         let helpState = HelpState()
         
         let response = await helpState.acceptAnyHelpRequest(helperInfo: "Eager Helper")
-        XCTAssertFalse(response.success)
-        XCTAssertNil(response.originalRequesterConnectionId)
-        XCTAssertEqual(response.message, "No pending help requests")
+        XCTAssertTrue(response.success) // Changed: Now accepts unconditionally
+        XCTAssertNil(response.originalRequesterConnectionId) // Still nil since no real requests
+        XCTAssertEqual(response.message, "Help accepted unconditionally (no pending requests)")
     }
     
     func testClearAllRequests() async throws {

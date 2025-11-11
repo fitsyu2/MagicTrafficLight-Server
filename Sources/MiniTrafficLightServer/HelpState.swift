@@ -260,9 +260,11 @@ public actor HelpState {
     }
     
     public func acceptAnyHelpRequest(helperInfo: String) -> HelpAcceptanceResult {
-        // Accept the oldest pending request (FIFO)
-        guard !helpRequests.isEmpty else {
-            return HelpAcceptanceResult(success: false, requestId: nil, helperInfo: nil, message: "No pending help requests")
+        // 🆕 UNCONDITIONAL ACCEPTANCE: If someone sends "accept_help", help is accepted regardless
+        if helpRequests.isEmpty {
+            // No actual requests, but still accept unconditionally for testing/demo purposes
+            print("✅ Unconditional help acceptance by \(helperInfo) - no pending requests, but accepting anyway")
+            return HelpAcceptanceResult(success: true, requestId: "demo-acceptance", helperInfo: helperInfo, message: "Help accepted unconditionally (no pending requests)", originalRequesterConnectionId: nil)
         }
         
         // Find the oldest request by timestamp
