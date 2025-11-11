@@ -8,6 +8,43 @@ import Dispatch
 import NIOCore
 import NIOWebSocket
 
+// Helper struct for encoding Any values
+struct AnyEncodable: Encodable {
+    let value: Any
+    
+    init(_ value: Any) {
+        self.value = value
+    }
+    
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        
+        if let value = value as? Bool {
+            try container.encode(value)
+        } else if let value = value as? Int {
+            try container.encode(value)
+        } else if let value = value as? Double {
+            try container.encode(value)
+        } else if let value = value as? String {
+            try container.encode(value)
+        } else if let value = value as? [Any] {
+            try container.encode(value.map { AnyEncodable($0) })
+        } else if let value = value as? [String: Any] {
+            try container.encode(value.mapValues { AnyEncodable($0) })
+        } else {
+            try container.encodeNil()
+        }
+    }
+}
+
+struct JSONCodingKeys: CodingKey {
+    var stringValue: String
+    var intValue: Int?
+    
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { return nil }
+}
+
 public func createApplication() -> some ApplicationProtocol {
     let logger = Logger(label: "mini-traffic-light.help")
     let helpState = HelpState()
@@ -202,8 +239,7 @@ See Postman collection for more examples.
     // WebSocket router: only routes that can upgrade
     let wsRouter = Router(context: BasicWebSocketRequestContext.self)
 
-    // JSON message types
-    struct HelpInboundEnvelope: Codable { let type: String; let data: [String: String]? }
+    // JSON message types - now only used for outbound messages
     struct HelpOutboundEnvelope<T: Codable>: Codable { let type: String; let data: T }
     struct AckPayload: Codable { let ok: Bool }
     struct ErrorPayload: Codable { let error: String }
@@ -234,14 +270,25 @@ See Postman collection for more examples.
         do {
             for try await message in inbound.messages(maxSize: 1<<20) {
                 guard case .text(let string) = message else { continue }
-                let envelope: HelpInboundEnvelope?
-                if let data = string.data(using: .utf8) { envelope = try? JSONDecoder().decode(HelpInboundEnvelope.self, from: data) } else { envelope = nil }
-                guard let env = envelope else {
+                
+                // More flexible JSON parsing - just try to extract type and data manually
+                print("🔍 DEBUG: Received raw message: \(string)")
+                
+                guard let data = string.data(using: .utf8),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let messageType = json["type"] as? String else {
                     let err = HelpOutboundEnvelope(type: "error", data: ErrorPayload(error: "invalid_json"))
-                    if let ed = try? JSONEncoder().encode(err), let es = String(data: ed, encoding: .utf8) { try await outbound.write(.text(es)) }
+                    if let ed = try? JSONEncoder().encode(err), let es = String(data: ed, encoding: .utf8) { 
+                        try await outbound.write(.text(es)) 
+                    }
                     continue
                 }
-                switch env.type {
+                
+                let messageData = json["data"] as? [String: Any]
+                print("🔍 DEBUG: Parsed message type: \(messageType)")
+                print("🔍 DEBUG: Parsed message data keys: \(messageData?.keys.joined(separator: ", ") ?? "none")")
+                
+                switch messageType {
                 case "ping":
                     let pong = HelpOutboundEnvelope(type: "pong", data: AckPayload(ok: true))
                     if let d = try? JSONEncoder().encode(pong), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
@@ -255,8 +302,8 @@ See Postman collection for more examples.
                     let ack = HelpOutboundEnvelope(type: "user_joined_ack", data: AckPayload(ok: true))
                     if let d = try? JSONEncoder().encode(ack), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
                 case "help_request":
-                    // Enhanced help_request handling with route waypoints and location
-                    guard let data = env.data else {
+                    // iOS compatibility: Handle legacy help_request format
+                    guard let data = messageData else {
                         let err = HelpOutboundEnvelope(type: "error", data: ErrorPayload(error: "missing_request_data"))
                         if let d = try? JSONEncoder().encode(err), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
                         continue
@@ -266,19 +313,17 @@ See Postman collection for more examples.
                     print("🔍 DEBUG: Processing help_request from connection \(connectionId)")
                     print("🔍 DEBUG: Raw JSON: \(string)")
                     
-                    // Parse the enhanced help request data from raw JSON
-                    let rawJson = string.data(using: .utf8)!
-                    let fullRequest = try? JSONSerialization.jsonObject(with: rawJson) as? [String: Any]
-                    let requestData = fullRequest?["data"] as? [String: Any]
+                    // Use the already parsed messageData
+                    let requestData = data
                     
                     // Extract basic info
-                    let from = data["from"] ?? "unknown_user"
-                    let message = data["message"] ?? "needs help"
+                    let from = data["from"] as? String ?? "unknown_user"
+                    let message = (data["message"] as? String) ?? "needs help"
                     let requesterInfo = "\(from): \(message)"
                     
                     // Parse location data
                     var locationData: LocationData?
-                    if let locationDict = requestData?["location"] as? [String: Any],
+                    if let locationDict = requestData["location"] as? [String: Any],
                        let lat = locationDict["latitude"] as? Double,
                        let lon = locationDict["longitude"] as? Double {
                         locationData = LocationData(
@@ -291,7 +336,7 @@ See Postman collection for more examples.
                     
                     // Parse route data
                     var routeData: RouteData?
-                    if let routeDict = requestData?["route"] as? [String: Any] {
+                    if let routeDict = requestData["route"] as? [String: Any] {
                         let isNavigating = routeDict["isNavigating"] as? Bool ?? false
                         
                         var waypoints: [RouteWaypoint]?
@@ -343,7 +388,7 @@ See Postman collection for more examples.
                     
                     // Parse device info
                     var deviceInfo: DeviceInfo?
-                    if let deviceDict = requestData?["deviceInfo"] as? [String: Any],
+                    if let deviceDict = requestData["deviceInfo"] as? [String: Any],
                        let model = deviceDict["model"] as? String,
                        let systemVersion = deviceDict["systemVersion"] as? String,
                        let appVersion = deviceDict["appVersion"] as? String {
@@ -386,7 +431,7 @@ See Postman collection for more examples.
                     }
                 case "accept_help":
                     // Simplified: Accept any pending help request without requiring specific ID
-                    guard let data = env.data, let helperInfo = data["helperInfo"] else {
+                    guard let data = messageData, let helperInfo = data["helperInfo"] as? String else {
                         let err = HelpOutboundEnvelope(type: "error", data: ErrorPayload(error: "missing_helper_info"))
                         if let d = try? JSONEncoder().encode(err), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
                         continue
