@@ -199,6 +199,28 @@
           }
         },
         {
+          "name": "4b. Submit Enhanced Help Request (with Navigation Route)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"help_request\",\n  \"data\": {\n    \"from\": \"test-ios-user-123\",\n    \"message\": \"Help needed - stuck at traffic light with navigation active\",\n    \"location\": {\n      \"latitude\": 37.7749,\n      \"longitude\": -122.4194,\n      \"accuracy\": 5.0,\n      \"timestamp\": \"2025-11-11T22:15:00Z\"\n    },\n    \"route\": {\n      \"isNavigating\": true,\n      \"currentStepIndex\": 2,\n      \"totalSteps\": 5,\n      \"remainingDistance\": 1200.0,\n      \"estimatedTimeRemaining\": 180.0,\n      \"waypoints\": [\n        {\n          \"stepIndex\": 0,\n          \"latitude\": 37.7749,\n          \"longitude\": -122.4194,\n          \"instructions\": \"Head north on Market St\",\n          \"distance\": 250.0,\n          \"isCurrentStep\": false\n        },\n        {\n          \"stepIndex\": 1,\n          \"latitude\": 37.7760,\n          \"longitude\": -122.4180,\n          \"instructions\": \"Turn right onto Van Ness Ave\",\n          \"distance\": 400.0,\n          \"isCurrentStep\": false\n        },\n        {\n          \"stepIndex\": 2,\n          \"latitude\": 37.7790,\n          \"longitude\": -122.4210,\n          \"instructions\": \"Continue straight through traffic light\",\n          \"distance\": 300.0,\n          \"isCurrentStep\": true\n        },\n        {\n          \"stepIndex\": 3,\n          \"latitude\": 37.7820,\n          \"longitude\": -122.4240,\n          \"instructions\": \"Turn left onto Golden Gate Ave\",\n          \"distance\": 150.0,\n          \"isCurrentStep\": false\n        },\n        {\n          \"stepIndex\": 4,\n          \"latitude\": 37.7830,\n          \"longitude\": -122.4250,\n          \"instructions\": \"Arrive at destination\",\n          \"distance\": 100.0,\n          \"isCurrentStep\": false\n        }\n      ],\n      \"destination\": {\n        \"name\": \"Golden Gate Park\",\n        \"latitude\": 37.7830,\n        \"longitude\": -122.4250,\n        \"address\": \"Golden Gate Park, San Francisco, CA\"\n      }\n    },\n    \"deviceInfo\": {\n      \"model\": \"iPhone 15 Pro\",\n      \"systemVersion\": \"17.0\",\n      \"appVersion\": \"1.0.0\"\n    }\n  }\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/ws-message-template",
+              "host": ["{{base_url}}"],
+              "path": ["ws-message-template"]
+            },
+            "description": "Enhanced help request with complete navigation route waypoints, location data, and device info. This provides traffic controllers with comprehensive context including:\n\n🗺️ **Route Information:**\n- Complete waypoint sequence with GPS coordinates\n- Current step in navigation (step 3 of 5)\n- Remaining distance and estimated time\n- Destination details\n\n📍 **Location Data:**\n- Precise GPS coordinates with accuracy\n- Timestamped location\n\n📱 **Device Context:**\n- Device model and iOS version\n- App version for compatibility\n\n**Current Situation:** User is stuck at step 2 - 'Continue straight through traffic light' and needs assistance with traffic light timing.\n\n**Expected Server Response:** Same as basic help request but server logs will show enhanced context for traffic controllers."
+          }
+        },
+        {
           "name": "5. Accept Help Request",
           "request": {
             "method": "POST",

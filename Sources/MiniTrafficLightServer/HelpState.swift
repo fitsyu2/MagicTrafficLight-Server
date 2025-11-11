@@ -1,6 +1,86 @@
 import Foundation
 import NIOWebSocket
 
+// MARK: - Location and Route Data Models
+public struct LocationData: Codable {
+    public let latitude: Double
+    public let longitude: Double
+    public let accuracy: Double?
+    public let timestamp: String?
+    
+    public init(latitude: Double, longitude: Double, accuracy: Double? = nil, timestamp: String? = nil) {
+        self.latitude = latitude
+        self.longitude = longitude
+        self.accuracy = accuracy
+        self.timestamp = timestamp
+    }
+}
+
+public struct RouteWaypoint: Codable {
+    public let stepIndex: Int
+    public let latitude: Double
+    public let longitude: Double
+    public let instructions: String
+    public let distance: Double
+    public let isCurrentStep: Bool
+    
+    public init(stepIndex: Int, latitude: Double, longitude: Double, instructions: String, distance: Double, isCurrentStep: Bool) {
+        self.stepIndex = stepIndex
+        self.latitude = latitude
+        self.longitude = longitude
+        self.instructions = instructions
+        self.distance = distance
+        self.isCurrentStep = isCurrentStep
+    }
+}
+
+public struct DestinationData: Codable {
+    public let name: String
+    public let latitude: Double
+    public let longitude: Double
+    public let address: String
+    
+    public init(name: String, latitude: Double, longitude: Double, address: String) {
+        self.name = name
+        self.latitude = latitude
+        self.longitude = longitude
+        self.address = address
+    }
+}
+
+public struct RouteData: Codable {
+    public let isNavigating: Bool
+    public let currentStepIndex: Int?
+    public let totalSteps: Int?
+    public let remainingDistance: Double?
+    public let estimatedTimeRemaining: Double?
+    public let waypoints: [RouteWaypoint]?
+    public let destination: DestinationData?
+    
+    public init(isNavigating: Bool, currentStepIndex: Int? = nil, totalSteps: Int? = nil, remainingDistance: Double? = nil, estimatedTimeRemaining: Double? = nil, waypoints: [RouteWaypoint]? = nil, destination: DestinationData? = nil) {
+        self.isNavigating = isNavigating
+        self.currentStepIndex = currentStepIndex
+        self.totalSteps = totalSteps
+        self.remainingDistance = remainingDistance
+        self.estimatedTimeRemaining = estimatedTimeRemaining
+        self.waypoints = waypoints
+        self.destination = destination
+    }
+}
+
+public struct DeviceInfo: Codable {
+    public let model: String
+    public let systemVersion: String
+    public let appVersion: String
+    
+    public init(model: String, systemVersion: String, appVersion: String) {
+        self.model = model
+        self.systemVersion = systemVersion
+        self.appVersion = appVersion
+    }
+}
+
+// MARK: - Core Data Models
 public struct HelpStatus: Codable {
     public let connected_users: Int
     public let pending_requests: Int
@@ -16,12 +96,20 @@ public struct HelpRequest: Codable {
     public let requesterInfo: String
     public let timestamp: Date
     public let requesterConnectionId: String
+    public let location: LocationData?
+    public let route: RouteData?
+    public let deviceInfo: DeviceInfo?
+    public let message: String
     
-    public init(id: String, requesterInfo: String, timestamp: Date, requesterConnectionId: String) {
+    public init(id: String, requesterInfo: String, timestamp: Date, requesterConnectionId: String, location: LocationData? = nil, route: RouteData? = nil, deviceInfo: DeviceInfo? = nil, message: String) {
         self.id = id
         self.requesterInfo = requesterInfo
         self.timestamp = timestamp
         self.requesterConnectionId = requesterConnectionId
+        self.location = location
+        self.route = route
+        self.deviceInfo = deviceInfo
+        self.message = message
     }
 }
 
@@ -80,12 +168,59 @@ public actor HelpState {
         connectedUsers = max(0, connectedUsers - 1)
     }
     
-    public func submitHelpRequest(info: String, fromConnectionId: String) -> HelpRequestResponse {
+    public func submitHelpRequest(info: String, fromConnectionId: String, location: LocationData? = nil, route: RouteData? = nil, deviceInfo: DeviceInfo? = nil, message: String = "Help needed from MagicTrafficLight user") -> HelpRequestResponse {
         let requestId = UUID().uuidString
-        let request = HelpRequest(id: requestId, requesterInfo: info, timestamp: Date(), requesterConnectionId: fromConnectionId)
+        let request = HelpRequest(
+            id: requestId, 
+            requesterInfo: info, 
+            timestamp: Date(), 
+            requesterConnectionId: fromConnectionId,
+            location: location,
+            route: route,
+            deviceInfo: deviceInfo,
+            message: message
+        )
         helpRequests[requestId] = request
         
-        print("Help request submitted: \(requestId) from \(info) (connection: \(fromConnectionId))")
+        print("📍 Enhanced help request submitted:")
+        print("   Request ID: \(requestId)")
+        print("   From: \(info) (connection: \(fromConnectionId))")
+        print("   Message: \(message)")
+        
+        if let location = location {
+            print("   📍 Location: \(location.latitude), \(location.longitude)")
+            if let accuracy = location.accuracy {
+                print("   📍 Accuracy: \(accuracy)m")
+            }
+        }
+        
+        if let route = route, route.isNavigating {
+            print("   🗺️ Navigation active:")
+            if let destination = route.destination {
+                print("   🎯 Destination: \(destination.name)")
+                print("   📍 Destination coords: \(destination.latitude), \(destination.longitude)")
+            }
+            if let currentStep = route.currentStepIndex, let totalSteps = route.totalSteps {
+                print("   🚶 Progress: Step \(currentStep + 1) of \(totalSteps)")
+            }
+            if let remainingDistance = route.remainingDistance {
+                print("   📏 Remaining: \(String(format: "%.1f", remainingDistance))m")
+            }
+            if let waypoints = route.waypoints {
+                print("   🛣️ Waypoints: \(waypoints.count) route steps")
+                for (index, waypoint) in waypoints.enumerated() {
+                    let status = waypoint.isCurrentStep ? " (CURRENT)" : ""
+                    print("     Step \(index + 1): \(waypoint.instructions)\(status)")
+                }
+            }
+        } else {
+            print("   🚫 Not currently navigating")
+        }
+        
+        if let deviceInfo = deviceInfo {
+            print("   📱 Device: \(deviceInfo.model) iOS \(deviceInfo.systemVersion)")
+        }
+        
         return HelpRequestResponse(success: true, requestId: requestId, message: "Help request submitted successfully")
     }
     

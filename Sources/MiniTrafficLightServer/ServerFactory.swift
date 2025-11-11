@@ -112,18 +112,111 @@ public func createApplication() -> some ApplicationProtocol {
                     let ack = HelpOutboundEnvelope(type: "user_joined_ack", data: AckPayload(ok: true))
                     if let d = try? JSONEncoder().encode(ack), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
                 case "help_request":
-                    // iOS compatibility: Handle legacy help_request format
+                    // Enhanced help_request handling with route waypoints and location
                     guard let data = env.data else {
                         let err = HelpOutboundEnvelope(type: "error", data: ErrorPayload(error: "missing_request_data"))
                         if let d = try? JSONEncoder().encode(err), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
                         continue
                     }
-                    // Extract requester info from iOS format (from + message)
+                    
+                    // Parse the enhanced help request data from raw JSON
+                    let rawJson = string.data(using: .utf8)!
+                    let fullRequest = try? JSONSerialization.jsonObject(with: rawJson) as? [String: Any]
+                    let requestData = fullRequest?["data"] as? [String: Any]
+                    
+                    // Extract basic info
                     let from = data["from"] ?? "unknown_user"
                     let message = data["message"] ?? "needs help"
                     let requesterInfo = "\(from): \(message)"
                     
-                    let response = await helpState.submitHelpRequest(info: requesterInfo, fromConnectionId: connectionId)
+                    // Parse location data
+                    var locationData: LocationData?
+                    if let locationDict = requestData?["location"] as? [String: Any],
+                       let lat = locationDict["latitude"] as? Double,
+                       let lon = locationDict["longitude"] as? Double {
+                        locationData = LocationData(
+                            latitude: lat,
+                            longitude: lon,
+                            accuracy: locationDict["accuracy"] as? Double,
+                            timestamp: locationDict["timestamp"] as? String
+                        )
+                    }
+                    
+                    // Parse route data
+                    var routeData: RouteData?
+                    if let routeDict = requestData?["route"] as? [String: Any] {
+                        let isNavigating = routeDict["isNavigating"] as? Bool ?? false
+                        
+                        var waypoints: [RouteWaypoint]?
+                        if let waypointsArray = routeDict["waypoints"] as? [[String: Any]] {
+                            waypoints = waypointsArray.compactMap { waypointDict in
+                                guard let stepIndex = waypointDict["stepIndex"] as? Int,
+                                      let lat = waypointDict["latitude"] as? Double,
+                                      let lon = waypointDict["longitude"] as? Double,
+                                      let instructions = waypointDict["instructions"] as? String,
+                                      let distance = waypointDict["distance"] as? Double,
+                                      let isCurrentStep = waypointDict["isCurrentStep"] as? Bool else {
+                                    return nil
+                                }
+                                return RouteWaypoint(
+                                    stepIndex: stepIndex,
+                                    latitude: lat,
+                                    longitude: lon,
+                                    instructions: instructions,
+                                    distance: distance,
+                                    isCurrentStep: isCurrentStep
+                                )
+                            }
+                        }
+                        
+                        var destinationData: DestinationData?
+                        if let destDict = routeDict["destination"] as? [String: Any],
+                           let name = destDict["name"] as? String,
+                           let lat = destDict["latitude"] as? Double,
+                           let lon = destDict["longitude"] as? Double,
+                           let address = destDict["address"] as? String {
+                            destinationData = DestinationData(
+                                name: name,
+                                latitude: lat,
+                                longitude: lon,
+                                address: address
+                            )
+                        }
+                        
+                        routeData = RouteData(
+                            isNavigating: isNavigating,
+                            currentStepIndex: routeDict["currentStepIndex"] as? Int,
+                            totalSteps: routeDict["totalSteps"] as? Int,
+                            remainingDistance: routeDict["remainingDistance"] as? Double,
+                            estimatedTimeRemaining: routeDict["estimatedTimeRemaining"] as? Double,
+                            waypoints: waypoints,
+                            destination: destinationData
+                        )
+                    }
+                    
+                    // Parse device info
+                    var deviceInfo: DeviceInfo?
+                    if let deviceDict = requestData?["deviceInfo"] as? [String: Any],
+                       let model = deviceDict["model"] as? String,
+                       let systemVersion = deviceDict["systemVersion"] as? String,
+                       let appVersion = deviceDict["appVersion"] as? String {
+                        deviceInfo = DeviceInfo(
+                            model: model,
+                            systemVersion: systemVersion,
+                            appVersion: appVersion
+                        )
+                    }
+                    
+                    // Submit enhanced help request
+                    let response = await helpState.submitHelpRequest(
+                        info: requesterInfo,
+                        fromConnectionId: connectionId,
+                        location: locationData,
+                        route: routeData,
+                        deviceInfo: deviceInfo,
+                        message: message
+                    )
+                    
                     // Send both new and legacy response formats for compatibility
                     let newPayload = HelpOutboundEnvelope(type: "help_submitted", data: response)
                     if let d = try? JSONEncoder().encode(newPayload), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
