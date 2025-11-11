@@ -10,8 +10,9 @@ COPY Package.swift ./
 # Resolve dependencies
 RUN swift package resolve
 
-# Copy source code
+# Copy source code and tests
 COPY Sources ./Sources
+COPY Tests ./Tests
 
 # Build the application in release mode
 RUN swift build --configuration release
