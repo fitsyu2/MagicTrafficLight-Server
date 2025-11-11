@@ -35,6 +35,27 @@ public func createApplication() -> some ApplicationProtocol {
             locationSubscribers.remove(connectionId)
         }
         
+        func broadcastStatusUpdate(_ helpState: HelpState) async {
+            let status = await helpState.snapshot()
+            let statusMessage = """
+            {"type":"status_update","data":{"connected_users":\(status.connected_users),"pending_requests":\(status.pending_requests)}}
+            """
+            
+            for connectionId in Array(connections.keys) {
+                if let outbound = connections[connectionId] {
+                    do {
+                        try await outbound.write(.text(statusMessage))
+                        print("📊 Broadcasted status update to connection \(connectionId): \(status.pending_requests) pending")
+                    } catch {
+                        print("❌ Failed to broadcast status to \(connectionId): \(error)")
+                        // Remove dead connection
+                        connections.removeValue(forKey: connectionId)
+                        locationSubscribers.remove(connectionId)
+                    }
+                }
+            }
+        }
+        
         func broadcastLocationUpdate(_ locationUpdate: LocationUpdate) async {
             let message = """
             {"type":"location_broadcast","data":{"userId":"\(locationUpdate.userId)","latitude":\(locationUpdate.latitude),"longitude":\(locationUpdate.longitude),"accuracy":\(locationUpdate.accuracy ?? 0),"timestamp":"\(locationUpdate.timestamp)","speed":\(locationUpdate.speed ?? 0),"heading":\(locationUpdate.heading ?? 0)}}
@@ -241,6 +262,10 @@ See Postman collection for more examples.
                         continue
                     }
                     
+                    // Debug: Log the entire incoming request
+                    print("🔍 DEBUG: Processing help_request from connection \(connectionId)")
+                    print("🔍 DEBUG: Raw JSON: \(string)")
+                    
                     // Parse the enhanced help request data from raw JSON
                     let rawJson = string.data(using: .utf8)!
                     let fullRequest = try? JSONSerialization.jsonObject(with: rawJson) as? [String: Any]
@@ -339,14 +364,26 @@ See Postman collection for more examples.
                         message: message
                     )
                     
+                    print("🔍 DEBUG: Help request submitted - Response: \(response)")
+                    print("🔍 DEBUG: Current pending requests after submission: \(await helpState.snapshot().pending_requests)")
+                    
+                    // 🆕 BROADCAST STATUS UPDATE TO ALL CLIENTS
+                    await connectionRegistry.broadcastStatusUpdate(helpState)
+                    
                     // Send both new and legacy response formats for compatibility
                     let newPayload = HelpOutboundEnvelope(type: "help_submitted", data: response)
-                    if let d = try? JSONEncoder().encode(newPayload), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
+                    if let d = try? JSONEncoder().encode(newPayload), let s = String(data: d, encoding: .utf8) { 
+                        try await outbound.write(.text(s))
+                        print("🔍 DEBUG: Sent help_submitted response to connection \(connectionId)")
+                    }
                     
                     // Also send legacy format that iOS might expect
                     let legacyResponse = ["status": "submitted", "requestId": response.requestId ?? "", "message": response.message]
                     let legacyPayload = HelpOutboundEnvelope(type: "help_request_response", data: legacyResponse)
-                    if let d = try? JSONEncoder().encode(legacyPayload), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
+                    if let d = try? JSONEncoder().encode(legacyPayload), let s = String(data: d, encoding: .utf8) { 
+                        try await outbound.write(.text(s))
+                        print("🔍 DEBUG: Sent help_request_response to connection \(connectionId)")
+                    }
                 case "accept_help":
                     // Simplified: Accept any pending help request without requiring specific ID
                     guard let data = env.data, let helperInfo = data["helperInfo"] else {
@@ -354,11 +391,21 @@ See Postman collection for more examples.
                         if let d = try? JSONEncoder().encode(err), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
                         continue
                     }
+                    
+                    print("🔍 DEBUG: Processing accept_help from helper: \(helperInfo)")
+                    print("🔍 DEBUG: Current pending requests before acceptance: \(await helpState.snapshot().pending_requests)")
+                    
                     let response = await helpState.acceptAnyHelpRequest(helperInfo: helperInfo)
                     let payload = HelpOutboundEnvelope(type: "help_accepted", data: response)
                     if let d = try? JSONEncoder().encode(payload), let s = String(data: d, encoding: .utf8) { 
                         try await outbound.write(.text(s)) 
+                        print("🔍 DEBUG: Sent help_accepted response to helper connection \(connectionId)")
                     }
+                    
+                    print("🔍 DEBUG: Help acceptance result: success=\(response.success), originalRequesterConnectionId=\(response.originalRequesterConnectionId ?? "nil")")
+                    
+                    // 🆕 BROADCAST STATUS UPDATE TO ALL CLIENTS
+                    await connectionRegistry.broadcastStatusUpdate(helpState)
                     
                     // NEW: Notify the original requester if the acceptance was successful
                     if response.success, let originalConnectionId = response.originalRequesterConnectionId {
@@ -372,8 +419,11 @@ See Postman collection for more examples.
                         if let notifData = try? JSONEncoder().encode(notification), 
                            let notifString = String(data: notifData, encoding: .utf8) {
                             await connectionRegistry.sendMessage(to: originalConnectionId, message: notifString)
+                            print("🔍 DEBUG: Sent help_request_accepted notification to original requester connection \(originalConnectionId)")
                         }
                     }
+                    
+                    print("🔍 DEBUG: Current pending requests after acceptance: \(await helpState.snapshot().pending_requests)")
                 case "list_requests":
                     let requests = await helpState.getPendingRequests()
                     let payload = HelpOutboundEnvelope(type: "pending_requests", data: requests)
