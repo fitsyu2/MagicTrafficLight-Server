@@ -68,6 +68,26 @@ public struct RouteData: Codable {
     }
 }
 
+public struct LocationUpdate: Codable {
+    public let userId: String
+    public let latitude: Double
+    public let longitude: Double
+    public let accuracy: Double?
+    public let timestamp: String
+    public let speed: Double?
+    public let heading: Double?
+    
+    public init(userId: String, latitude: Double, longitude: Double, accuracy: Double? = nil, timestamp: String, speed: Double? = nil, heading: Double? = nil) {
+        self.userId = userId
+        self.latitude = latitude
+        self.longitude = longitude
+        self.accuracy = accuracy
+        self.timestamp = timestamp
+        self.speed = speed
+        self.heading = heading
+    }
+}
+
 public struct DeviceInfo: Codable {
     public let model: String
     public let systemVersion: String
@@ -153,9 +173,24 @@ public struct ClearRequestsResponse: Codable {
     }
 }
 
+public struct LocationUpdateResponse: Codable {
+    public let success: Bool
+    public let message: String
+    public let userId: String
+    public let timestamp: String
+    
+    public init(success: Bool, message: String, userId: String, timestamp: String) {
+        self.success = success
+        self.message = message
+        self.userId = userId
+        self.timestamp = timestamp
+    }
+}
+
 public actor HelpState {
     private var connectedUsers = 0
     private var helpRequests: [String: HelpRequest] = [:]
+    private var userLocationUpdates: [String: LocationUpdate] = [:]
     
     public init() {
     }
@@ -240,6 +275,27 @@ public actor HelpState {
     
     public func getPendingRequests() -> [HelpRequest] {
         return Array(helpRequests.values).sorted { $0.timestamp < $1.timestamp }
+    }
+    
+    public func updateUserLocation(_ locationUpdate: LocationUpdate) -> LocationUpdateResponse {
+        userLocationUpdates[locationUpdate.userId] = locationUpdate
+        
+        print("📍 Location updated for user \(locationUpdate.userId): lat=\(String(format: "%.6f", locationUpdate.latitude)), lng=\(String(format: "%.6f", locationUpdate.longitude))")
+        
+        return LocationUpdateResponse(
+            success: true,
+            message: "Location updated successfully",
+            userId: locationUpdate.userId,
+            timestamp: locationUpdate.timestamp
+        )
+    }
+    
+    public func getUserLocation(_ userId: String) -> LocationUpdate? {
+        return userLocationUpdates[userId]
+    }
+    
+    public func getAllActiveUserLocations() -> [LocationUpdate] {
+        return Array(userLocationUpdates.values)
     }
     
     public func snapshot() -> HelpStatus {

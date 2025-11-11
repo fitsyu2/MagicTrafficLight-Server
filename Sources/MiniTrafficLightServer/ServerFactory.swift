@@ -16,6 +16,7 @@ public func createApplication() -> some ApplicationProtocol {
     // Connection registry to track WebSocket outbound channels
     actor ConnectionRegistry {
         private var connections: [String: WebSocketOutboundWriter] = [:]
+        private var locationSubscribers: Set<String> = []
         
         func register(connectionId: String, outbound: WebSocketOutboundWriter) {
             connections[connectionId] = outbound
@@ -23,6 +24,35 @@ public func createApplication() -> some ApplicationProtocol {
         
         func unregister(connectionId: String) {
             connections.removeValue(forKey: connectionId)
+            locationSubscribers.remove(connectionId)
+        }
+        
+        func subscribeToLocationUpdates(connectionId: String) {
+            locationSubscribers.insert(connectionId)
+        }
+        
+        func unsubscribeFromLocationUpdates(connectionId: String) {
+            locationSubscribers.remove(connectionId)
+        }
+        
+        func broadcastLocationUpdate(_ locationUpdate: LocationUpdate) async {
+            let message = """
+            {"type":"location_broadcast","data":{"userId":"\(locationUpdate.userId)","latitude":\(locationUpdate.latitude),"longitude":\(locationUpdate.longitude),"accuracy":\(locationUpdate.accuracy ?? 0),"timestamp":"\(locationUpdate.timestamp)","speed":\(locationUpdate.speed ?? 0),"heading":\(locationUpdate.heading ?? 0)}}
+            """
+            
+            for subscriberId in locationSubscribers {
+                if let outbound = connections[subscriberId] {
+                    do {
+                        try await outbound.write(.text(message))
+                        print("📍 Broadcasted location to helper \(subscriberId)")
+                    } catch {
+                        print("❌ Failed to broadcast location to \(subscriberId): \(error)")
+                        // Remove dead connection
+                        connections.removeValue(forKey: subscriberId)
+                        locationSubscribers.remove(subscriberId)
+                    }
+                }
+            }
         }
         
         func sendMessage(to connectionId: String, message: String) async {
@@ -34,6 +64,7 @@ public func createApplication() -> some ApplicationProtocol {
                     print("❌ Failed to send message to connection \(connectionId): \(error)")
                     // Remove dead connection
                     connections.removeValue(forKey: connectionId)
+                    locationSubscribers.remove(connectionId)
                 }
             } else {
                 print("⚠️ Connection \(connectionId) not found in registry")
@@ -60,6 +91,9 @@ Endpoints:
 WebSocket Message Types:
 * help_request - Submit help request
 * accept_help - Accept help request  
+* location_update - Live location streaming (when accepted)
+* subscribe_locations - Subscribe to live location broadcasts (for helpers)
+* unsubscribe_locations - Unsubscribe from location broadcasts
 * status - Get system status
 * clear_requests - Clear all requests
 * list_requests - List all requests
@@ -344,10 +378,56 @@ See Postman collection for more examples.
                     let requests = await helpState.getPendingRequests()
                     let payload = HelpOutboundEnvelope(type: "pending_requests", data: requests)
                     if let d = try? JSONEncoder().encode(payload), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
+                case "subscribe_locations":
+                    // Helper subscribes to live location updates
+                    await connectionRegistry.subscribeToLocationUpdates(connectionId: connectionId)
+                    let ack = HelpOutboundEnvelope(type: "location_subscription_ack", data: AckPayload(ok: true))
+                    if let d = try? JSONEncoder().encode(ack), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
+                    print("📍 Helper \(connectionId) subscribed to location updates")
+                case "unsubscribe_locations":
+                    // Helper unsubscribes from live location updates
+                    await connectionRegistry.unsubscribeFromLocationUpdates(connectionId: connectionId)
+                    let ack = HelpOutboundEnvelope(type: "location_unsubscription_ack", data: AckPayload(ok: true))
+                    if let d = try? JSONEncoder().encode(ack), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
+                    print("📍 Helper \(connectionId) unsubscribed from location updates")
                 case "clear_requests":
                     let response = await helpState.clearAllRequests()
                     let payload = HelpOutboundEnvelope(type: "requests_cleared", data: response)
                     if let d = try? JSONEncoder().encode(payload), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
+                case "location_update":
+                    // Handle live location updates from iOS clients
+                    let rawJson = string.data(using: .utf8)!
+                    guard let fullRequest = try? JSONSerialization.jsonObject(with: rawJson) as? [String: Any],
+                          let locationData = fullRequest["data"] as? [String: Any],
+                          let userId = locationData["userId"] as? String,
+                          let latitude = locationData["latitude"] as? Double,
+                          let longitude = locationData["longitude"] as? Double,
+                          let timestamp = locationData["timestamp"] as? String else {
+                        let err = HelpOutboundEnvelope(type: "error", data: ErrorPayload(error: "invalid_location_data"))
+                        if let d = try? JSONEncoder().encode(err), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
+                        continue
+                    }
+                    
+                    // Create location update with optional fields
+                    let locationUpdate = LocationUpdate(
+                        userId: userId,
+                        latitude: latitude,
+                        longitude: longitude,
+                        accuracy: locationData["accuracy"] as? Double,
+                        timestamp: timestamp,
+                        speed: locationData["speed"] as? Double,
+                        heading: locationData["heading"] as? Double
+                    )
+                    
+                    // Store the location update
+                    let response = await helpState.updateUserLocation(locationUpdate)
+                    
+                    // Send acknowledgment back to the client
+                    let ack = HelpOutboundEnvelope(type: "location_update_ack", data: response)
+                    if let d = try? JSONEncoder().encode(ack), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
+                    
+                    // 📍 REAL-TIME BROADCASTING: Send live location to all subscribed helpers
+                    await connectionRegistry.broadcastLocationUpdate(locationUpdate)
                 default:
                     let err = HelpOutboundEnvelope(type: "error", data: ErrorPayload(error: "unknown_type"))
                     if let d = try? JSONEncoder().encode(err), let s = String(data: d, encoding: .utf8) { try await outbound.write(.text(s)) }
