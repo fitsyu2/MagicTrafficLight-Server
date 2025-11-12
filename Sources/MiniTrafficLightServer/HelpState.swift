@@ -18,19 +18,23 @@ public struct LocationData: Codable {
 
 public struct RouteWaypoint: Codable {
     public let stepIndex: Int
+    public let coordinateIndex: Int?  // Index within the step's polyline coordinates
     public let latitude: Double
     public let longitude: Double
     public let instructions: String
     public let distance: Double
     public let isCurrentStep: Bool
+    public let isFirstCoordinateInStep: Bool?  // True if this is the first coordinate in the step
     
-    public init(stepIndex: Int, latitude: Double, longitude: Double, instructions: String, distance: Double, isCurrentStep: Bool) {
+    public init(stepIndex: Int, coordinateIndex: Int? = nil, latitude: Double, longitude: Double, instructions: String, distance: Double, isCurrentStep: Bool, isFirstCoordinateInStep: Bool? = nil) {
         self.stepIndex = stepIndex
+        self.coordinateIndex = coordinateIndex
         self.latitude = latitude
         self.longitude = longitude
         self.instructions = instructions
         self.distance = distance
         self.isCurrentStep = isCurrentStep
+        self.isFirstCoordinateInStep = isFirstCoordinateInStep
     }
 }
 

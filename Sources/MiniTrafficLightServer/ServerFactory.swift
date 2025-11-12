@@ -8,6 +8,132 @@ import Dispatch
 import NIOCore
 import NIOWebSocket
 
+// MARK: - YUV Streaming Infrastructure (Dummy Implementation)
+
+/// Actor that manages YUV frame buffering and WebSocket broadcasting for a single stream
+actor YUVStreamChannel {
+    let requestId: String
+    private var currentFrame: Data?
+    private var connectedClients: [String: WebSocketOutboundWriter] = [:]
+    
+    init(requestId: String) {
+        self.requestId = requestId
+        print("📺 YUVStreamChannel created for request: \(requestId)")
+    }
+    
+    /// Receives a YUV frame from helper via WebSocket
+    func receiveFrame(_ frameData: Data) {
+        self.currentFrame = frameData
+        print("📺 Frame stored for \(requestId): \(frameData.count) bytes")
+        
+        // Immediately broadcast to all connected iOS clients
+        Task {
+            broadcastFrame(frameData)
+        }
+    }
+    
+    /// Gets the next frame for iOS client (for testing)
+    func getNextFrame() async -> Data? {
+        let frame = currentFrame
+        print("📺 Serving frame for \(requestId): \(frame?.count ?? 0) bytes")
+        return frame
+    }
+    
+    /// Gets current buffered frame
+    func getCurrentFrame() -> Data? {
+        return currentFrame
+    }
+    
+    /// Adds an iOS WebSocket client to receive frames
+    func addClient(_ clientId: String, outbound: WebSocketOutboundWriter) {
+        connectedClients[clientId] = outbound
+        print("📱 Client \(clientId) connected to stream \(requestId) - \(connectedClients.count) total clients")
+        
+        // Send current frame to new client if available
+        if let currentFrame = self.currentFrame {
+            Task {
+                do {
+                    try await outbound.write(.binary(ByteBuffer(data: currentFrame)))
+                    print("📺 Sent current frame to new client \(clientId)")
+                } catch {
+                    print("❌ Failed to send current frame to new client \(clientId): \(error)")
+                    connectedClients.removeValue(forKey: clientId)
+                }
+            }
+        }
+    }
+    
+    /// Overloaded version for backward compatibility (testing)
+    func addClient(_ clientId: String) {
+        print("⚠️ addClient(\(clientId)) called without WebSocketOutboundWriter - for testing only")
+    }
+    
+    /// Removes an iOS WebSocket client
+    func removeClient(_ clientId: String) {
+        connectedClients.removeValue(forKey: clientId)
+        print("📱 Client \(clientId) disconnected from stream \(requestId) - \(connectedClients.count) remaining")
+    }
+    
+    /// Broadcasts frame to all connected iOS clients
+    func broadcastFrame(_ frameData: Data) {
+        guard !connectedClients.isEmpty else {
+            print("📺 No clients connected to stream \(requestId) - frame not broadcast")
+            return
+        }
+        
+        print("📡 Broadcasting frame (\(frameData.count) bytes) to \(connectedClients.count) clients on stream \(requestId)")
+        
+        for (clientId, outbound) in connectedClients {
+            Task {
+                do {
+                    let buffer = ByteBuffer(data: frameData)
+                    try await outbound.write(.binary(buffer))
+                    print("✅ Frame sent to client \(clientId)")
+                } catch {
+                    print("❌ Failed to send frame to client \(clientId): \(error)")
+                    // Mark for removal (can't modify during iteration)
+                    // This will be cleaned up on next broadcast or when client explicitly disconnects
+                }
+            }
+        }
+    }
+}
+
+/// Actor that manages multiple YUV stream channels
+actor StreamRegistry {
+    private var activeStreams: [String: YUVStreamChannel] = [:]
+    
+    /// Creates a new stream channel for the given request ID
+    func createStream(for requestId: String) -> YUVStreamChannel {
+        let channel = YUVStreamChannel(requestId: requestId)
+        activeStreams[requestId] = channel
+        print("🗂️ Stream registry: Created stream for request \(requestId)")
+        return channel
+    }
+    
+    /// Gets an existing stream channel for the given request ID
+    func getStream(for requestId: String) -> YUVStreamChannel? {
+        let stream = activeStreams[requestId]
+        if stream == nil {
+            print("❌ Stream registry: No stream found for request \(requestId)")
+        }
+        return stream
+    }
+    
+    /// Removes and cleans up a stream channel
+    func removeStream(for requestId: String) {
+        activeStreams.removeValue(forKey: requestId)
+        print("🗂️ Stream registry: Removed stream for request \(requestId)")
+    }
+    
+    /// Lists all active stream IDs
+    func listActiveStreams() -> [String] {
+        let streams = Array(activeStreams.keys)
+        print("🗂️ Stream registry: \(streams.count) active streams: \(streams)")
+        return streams
+    }
+}
+
 // Helper struct for encoding Any values
 struct AnyEncodable: Encodable {
     let value: Any
@@ -131,6 +257,8 @@ public func createApplication() -> some ApplicationProtocol {
     }
     
     let connectionRegistry = ConnectionRegistry()
+    // Simplified: Single global stream for prototype (no requestId complexity)
+    let globalStreamChannel = YUVStreamChannel(requestId: "global-stream")
 
     // HTTP router (BasicWebSocketRequestContext so it can handle ws upgrades)
     let httpRouter = Router(context: BasicWebSocketRequestContext.self)
@@ -251,6 +379,14 @@ See Postman collection for more examples.
         let requestId: String
         let helperInfo: String
     }
+    
+    struct StreamReadyNotification: Codable {
+        let streamAvailable: Bool
+        let helperUploadUrl: String
+        let clientStreamUrl: String
+        let requestId: String
+        let message: String
+    }
 
     // /ws/help WebSocket with JSON-based protocol
     wsRouter.ws("/ws/help") { request, context in
@@ -352,11 +488,13 @@ See Postman collection for more examples.
                                 }
                                 return RouteWaypoint(
                                     stepIndex: stepIndex,
+                                    coordinateIndex: waypointDict["coordinateIndex"] as? Int,
                                     latitude: lat,
                                     longitude: lon,
                                     instructions: instructions,
                                     distance: distance,
-                                    isCurrentStep: isCurrentStep
+                                    isCurrentStep: isCurrentStep,
+                                    isFirstCoordinateInStep: waypointDict["isFirstCoordinateInStep"] as? Bool
                                 )
                             }
                         }
@@ -452,6 +590,46 @@ See Postman collection for more examples.
                     // 🆕 BROADCAST STATUS UPDATE TO ALL CLIENTS
                     await connectionRegistry.broadcastStatusUpdate(helpState)
                     
+                    // 🚀 SIMPLIFIED STREAMING: Use global stream (no requestId complexity)
+                    if response.success {
+                        print("📺 Global stream ready for YUV frames")
+                        
+                        // Notify both helper and requester about streaming availability
+                        let streamingInfo = StreamReadyNotification(
+                            streamAvailable: true,
+                            helperUploadUrl: "ws://localhost:8080/ws/stream/helper",
+                            clientStreamUrl: "ws://localhost:8080/ws/stream/client", // No requestId needed
+                            requestId: response.requestId ?? "global",
+                            message: "Helper can now stream YUV frames to iOS client"
+                        )
+                        
+                        // Send stream info to helper
+                        let helperStreamNotification = HelpOutboundEnvelope(type: "stream_ready", data: streamingInfo)
+                        if let streamData = try? JSONEncoder().encode(helperStreamNotification),
+                           let streamString = String(data: streamData, encoding: .utf8) {
+                            try? await outbound.write(.text(streamString))
+                            print("📡 Sent stream_ready notification to helper")
+                        }
+                        
+                        // Send stream info to original requester
+                        if let originalConnectionId = response.originalRequesterConnectionId {
+                            let clientStreamingInfo = StreamReadyNotification(
+                                streamAvailable: true,
+                                helperUploadUrl: "ws://localhost:8080/ws/stream/helper",
+                                clientStreamUrl: "ws://localhost:8080/ws/stream/client", // No requestId needed
+                                requestId: response.requestId ?? "global",
+                                message: "Helper can now stream live video to you. Check TeleVisionView."
+                            )
+                            
+                            let clientStreamNotification = HelpOutboundEnvelope(type: "stream_ready", data: clientStreamingInfo)
+                            if let clientStreamData = try? JSONEncoder().encode(clientStreamNotification),
+                               let clientStreamString = String(data: clientStreamData, encoding: .utf8) {
+                                await connectionRegistry.sendMessage(to: originalConnectionId, message: clientStreamString)
+                                print("📱 Sent stream_ready notification to iOS client \(originalConnectionId)")
+                            }
+                        }
+                    }
+                    
                     // NEW: Notify the original requester if the acceptance was successful
                     if response.success, let originalConnectionId = response.originalRequesterConnectionId {
                         let notificationData = HelpAcceptedNotification(
@@ -534,6 +712,94 @@ See Postman collection for more examples.
         await helpState.connectionClosed()
         await connectionRegistry.unregister(connectionId: connectionId)
         context.logger.info("ws help disconnected", metadata: ["connectionId": .string(connectionId)])
+    }
+
+    // MARK: - YUV Streaming WebSocket Endpoints
+
+    // WS /ws/stream/helper - Helper uploads YUV frames
+    wsRouter.ws("/ws/stream/helper") { request, context in
+        .upgrade([:])
+    } onUpgrade: { inbound, outbound, context in
+        let connectionId = UUID().uuidString
+        context.logger.info("helper stream connected", metadata: ["connectionId": .string(connectionId)])
+        
+        do {
+            for try await message in inbound.messages(maxSize: 10<<20) { // 10MB max for YUV frames
+                switch message {
+                case .binary(let buffer):
+                    // Simplified: Parse YUV frame without requestId header for prototype
+                    // New format: width(4) + height(4) + format(4) + frameData (12 byte header)
+                    guard buffer.readableBytes >= 12 else {
+                        context.logger.error("invalid yuv frame", metadata: ["size": .string("\(buffer.readableBytes)")])
+                        continue
+                    }
+                    
+                    var buffer = buffer
+                    let widthBytes = buffer.readBytes(length: 4) ?? []
+                    let heightBytes = buffer.readBytes(length: 4) ?? []
+                    let formatBytes = buffer.readBytes(length: 4) ?? []
+                    let frameData = buffer.readBytes(length: buffer.readableBytes) ?? []
+                    
+                    // Convert bytes to values
+                    let width = Data(widthBytes).withUnsafeBytes { $0.load(as: UInt32.self) }
+                    let height = Data(heightBytes).withUnsafeBytes { $0.load(as: UInt32.self) }
+                    let format = Data(formatBytes).withUnsafeBytes { $0.load(as: UInt32.self) }
+                    
+                    context.logger.info("received yuv frame", metadata: [
+                        "width": .string("\(width)"),
+                        "height": .string("\(height)"),
+                        "format": .string("\(format)"),
+                        "frameSize": .string("\(frameData.count)")
+                    ])
+                    
+                    // Send to global stream channel
+                    await globalStreamChannel.receiveFrame(Data(frameData))
+                    
+                case .text(let string):
+                    // Handle control messages (like stream_start, stream_end)
+                    context.logger.info("helper control message", metadata: ["message": .string(string)])
+                
+                @unknown default:
+                    context.logger.warning("unsupported message type from helper")
+                }
+            }
+        } catch {
+            context.logger.error("helper stream error", metadata: ["error": .string("\(error)")])
+        }
+        
+        context.logger.info("helper stream disconnected", metadata: ["connectionId": .string(connectionId)])
+    }
+    
+    // WS /ws/stream/client - iOS client receives YUV frames (simplified, no requestId)
+    wsRouter.ws("/ws/stream/client") { request, context in
+        context.logger.info("client stream upgrade request for global stream")
+        return .upgrade([:])
+    } onUpgrade: { inbound, outbound, context in
+        let connectionId = UUID().uuidString
+        context.logger.info("client stream connected", metadata: [
+            "connectionId": .string(connectionId),
+            "stream": .string("global")
+        ])
+        
+        // Add this client to the global stream channel
+        await globalStreamChannel.addClient(connectionId, outbound: outbound)
+        
+        // Listen for client disconnection
+        do {
+            for try await message in inbound.messages(maxSize: 1024) {
+                // Handle any client control messages
+                context.logger.info("client control message", metadata: ["message": .string("\(message)")])
+            }
+        } catch {
+            context.logger.error("client stream error", metadata: ["error": .string("\(error)")])
+        }
+        
+        // Remove client when disconnected
+        await globalStreamChannel.removeClient(connectionId)
+        context.logger.info("client stream disconnected", metadata: [
+            "connectionId": .string(connectionId),
+            "stream": .string("global")
+        ])
     }
 
     // Application with HTTP1 + WebSocket upgrade channel
