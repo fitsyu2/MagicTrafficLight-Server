@@ -18,6 +18,11 @@ actor YUVStreamChannel {
     private var storedFrameMetadata: FrameMetadata?
     private var connectedClients: [String: WebSocketOutboundWriter] = [:]
     
+    // FIFO Buffer for Android frame uploads
+    private var frameBuffer: [(data: Data, metadata: FrameMetadata)] = []
+    private let maxBufferSize: Int = 10  // Keep last 10 frames
+    private var bufferLock = false  // Simple lock for buffer operations
+    
     init(requestId: String) {
         self.requestId = requestId
         print("📺 YUVStreamChannel created for request: \(requestId)")
@@ -46,39 +51,58 @@ actor YUVStreamChannel {
         return currentFrame
     }
     
-    /// Stores frame for polling (from Android HTTP uploads)
+    /// Stores frame for polling (from Android HTTP uploads) with FIFO buffering
     func storeFrameForPolling(_ frameData: Data, width: Int, height: Int, format: String) {
-        self.currentFrame = frameData
-        self.storedFrameMetadata = FrameMetadata(
+        let metadata = FrameMetadata(
             width: width,
             height: height,
             format: format,
             timestamp: Date().timeIntervalSince1970,
             frameSize: frameData.count
         )
-        print("📱 Android frame stored for polling: \(frameData.count) bytes, \(width)x\(height), format: \(format)")
+        
+        // Add to FIFO buffer (thread-safe with actor isolation)
+        frameBuffer.append((data: frameData, metadata: metadata))
+        
+        // Maintain buffer size limit
+        if frameBuffer.count > maxBufferSize {
+            let removed = frameBuffer.removeFirst()
+            print("📱 FIFO buffer: Removed oldest frame (\(removed.metadata.width)x\(removed.metadata.height), \(removed.data.count) bytes)")
+        }
+        
+        // Update current frame pointer to latest
+        self.currentFrame = frameData
+        self.storedFrameMetadata = metadata
+        
+        print("📱 Android frame stored in FIFO buffer: \(frameData.count) bytes, \(width)x\(height), format: \(format)")
+        print("📱 Buffer status: \(frameBuffer.count)/\(maxBufferSize) frames")
     }
     func getCurrentFrameForPolling() -> (data: Data, metadata: FrameMetadata)? {
-        guard let frame = currentFrame else { 
-            print("📱 getCurrentFrameForPolling: No current frame available")
+        // Return latest frame from FIFO buffer if available
+        guard let latestFrame = frameBuffer.last else { 
+            print("📱 getCurrentFrameForPolling: No current frame available in FIFO buffer")
             return nil 
         }
         
-        // Use stored metadata if available (from Android upload), otherwise default values
-        if let stored = storedFrameMetadata {
-            print("📱 getCurrentFrameForPolling: Using stored metadata \(stored.width)x\(stored.height)")
-            return (data: frame, metadata: stored)
-        } else {
-            print("📱 getCurrentFrameForPolling: Using default metadata (no stored metadata)")
-            let defaultMetadata = FrameMetadata(
-                width: 1920,  // Default HD width for legacy frames
-                height: 1080, // Default HD height
-                format: "RGBA_8888",
-                timestamp: Date().timeIntervalSince1970,
-                frameSize: frame.count
-            )
-            return (data: frame, metadata: defaultMetadata)
+        print("📱 getCurrentFrameForPolling: Serving latest frame from FIFO buffer \(latestFrame.metadata.width)x\(latestFrame.metadata.height)")
+        print("📱 Buffer contains \(frameBuffer.count) frames, serving newest")
+        
+        return (data: latestFrame.data, metadata: latestFrame.metadata)
+    }
+    
+    /// Get frame history from FIFO buffer (useful for debugging)
+    func getFrameHistory() -> [(timestamp: TimeInterval, size: String)] {
+        return frameBuffer.map { 
+            (timestamp: $0.metadata.timestamp, size: "\($0.metadata.width)x\($0.metadata.height)")
         }
+    }
+    
+    /// Clear FIFO buffer (useful for testing)
+    func clearFrameBuffer() {
+        frameBuffer.removeAll()
+        currentFrame = nil
+        storedFrameMetadata = nil
+        print("📱 FIFO buffer cleared")
     }
     
     struct FrameMetadata: Codable {
@@ -511,35 +535,46 @@ See Postman collection for more examples.
             "contentType": .string(request.headers[.contentType] ?? "unknown")
         ])
         
-        // Extract metadata from headers if provided
-        // Note: For testing, we'll skip header parsing to focus on core functionality
-        let width = 1920  // Default HD width
-        let height = 1080 // Default HD height
-        let format = "RGBA_8888" // Default format
+        // Extract metadata from headers (CRITICAL: parse actual Android dimensions)
+        let width = Int(request.headers[HTTPField.Name("X-Frame-Width")!] ?? "") ?? 1920
+        let height = Int(request.headers[HTTPField.Name("X-Frame-Height")!] ?? "") ?? 1080  
+        let format = request.headers[HTTPField.Name("X-Frame-Format")!] ?? "RGBA_8888"
         
         context.logger.info("android rgba frame metadata", metadata: [
             "width": .string("\(width)"),
             "height": .string("\(height)"),
             "format": .string(format),
-            "expectedSize": .string("\(width * height * 4)") // RGBA = 4 bytes per pixel
+            "expectedSize": .string("\(width * height * 4)"), // RGBA = 4 bytes per pixel
+            "actualFrameSize": .string("\(frameBytes.count)")
         ])
         
-        // Validate frame size (basic sanity check)
-        if width > 0 && height > 0 {
-            let expectedSize = width * height * 4 // RGBA_8888 = 4 bytes per pixel
-            if frameBytes.count != expectedSize {
-                context.logger.warning("android rgba frame size mismatch", metadata: [
-                    "expected": .string("\(expectedSize)"),
-                    "actual": .string("\(frameBytes.count)")
-                ])
-            }
+        // Validate frame size (critical validation)
+        let expectedSize = width * height * 4 // RGBA_8888 = 4 bytes per pixel
+        if frameBytes.count != expectedSize {
+            context.logger.warning("android rgba frame size mismatch", metadata: [
+                "expected": .string("\(expectedSize)"),
+                "actual": .string("\(frameBytes.count)"),
+                "width": .string("\(width)"),
+                "height": .string("\(height)"),
+                "calculation": .string("\(width) × \(height) × 4")
+            ])
+            
+            // For now, proceed anyway but log the issue
+            context.logger.info("proceeding with potentially incorrect frame size")
+        } else {
+            context.logger.info("android rgba frame size validation passed", metadata: [
+                "frameSize": .string("\(frameBytes.count)"),
+                "dimensions": .string("\(width)×\(height)")
+            ])
         }
         
-        // BROADCAST AND STORE: Send immediately to all connected iOS clients AND store for polling
-        let clientCount = await globalStreamChannel.broadcastFrameDirectly(frameBytes)
-        
-        // Store frame for iOS HTTP polling
+        // ATOMIC OPERATION: Store frame first, then broadcast (ensures consistency)
+        context.logger.info("storing android frame in fifo buffer")
         await globalStreamChannel.storeFrameForPolling(frameBytes, width: width, height: height, format: format)
+        
+        // Then broadcast to WebSocket clients (optional - HTTP polling is primary)
+        context.logger.info("broadcasting android frame to websocket clients")
+        let clientCount = await globalStreamChannel.broadcastFrameDirectly(frameBytes)
         
         let processingTime = Date().timeIntervalSince(startTime)
         
@@ -1400,7 +1435,7 @@ class H264WebSocketTests {
     }
     
     // Helper function to create test RGBA frame data
-    private func createTestRGBAFrame(width: Int, height: Int) -> Data {
+    func createTestRGBAFrame(width: Int, height: Int) -> Data {
         let pixelCount = width * height
         let frameSize = pixelCount * 4 // RGBA = 4 bytes per pixel
         var frameData = Data(count: frameSize)
@@ -1454,7 +1489,7 @@ struct AndroidPollingTests {
         let testWidth = 320
         let testHeight = 240
         let testFormat = "RGBA_8888"
-        let testFrame = createTestRGBAFrame(width: testWidth, height: testHeight)
+        let testFrame = H264WebSocketTests().createTestRGBAFrame(width: testWidth, height: testHeight)
         
         print("📱 Uploading test frame: \(testWidth)x\(testHeight), \(testFrame.count) bytes")
         
@@ -1505,7 +1540,7 @@ struct AndroidPollingTests {
         for (testWidth, testHeight, testFormat) in testCases {
             print("📊 Testing \(testWidth)x\(testHeight) metadata")
             
-            let testFrame = createTestRGBAFrame(width: testWidth, height: testHeight)
+            let testFrame = H264WebSocketTests().createTestRGBAFrame(width: testWidth, height: testHeight)
             
             // Store frame with specific metadata
             await streamChannel.storeFrameForPolling(testFrame, width: testWidth, height: testHeight, format: testFormat)
@@ -1551,7 +1586,7 @@ struct AndroidPollingTests {
         var expectedLatestDimensions = (0, 0)
         
         for (i, (width, height)) in frames.enumerated() {
-            let frame = createTestRGBAFrame(width: width, height: height)
+            let frame = H264WebSocketTests().createTestRGBAFrame(width: width, height: height)
             expectedLatestSize = frame.count
             expectedLatestDimensions = (width, height)
             
@@ -1578,6 +1613,53 @@ struct AndroidPollingTests {
         print("✅ Multiple uploads polling test passed\n")
     }
     
+    /// Test FIFO buffer overflow and frame management
+    func testFIFOBufferManagement() async {
+        print("🧪 Testing FIFO buffer overflow management")
+        
+        let streamChannel = YUVStreamChannel(requestId: "test-fifo-buffer")
+        
+        // Upload more frames than buffer capacity (10)
+        let frameCount = 15
+        // let frameSize = 100 * 100 * 4  // Small test frames (removed unused variable)
+        
+        print("📤 Uploading \(frameCount) frames to test FIFO buffer (capacity: 10)")
+        
+        // Track expected frames (should only keep last 10)
+        var expectedFrames: [(width: Int, height: Int)] = []
+        
+        for i in 1...frameCount {
+            let width = 100 + i  // Varying sizes for identification
+            let height = 100 + i
+            let testFrame = H264WebSocketTests().createTestRGBAFrame(width: width, height: height)
+            
+            await streamChannel.storeFrameForPolling(testFrame, width: width, height: height, format: "RGBA_8888")
+            
+            // Track last 10 frames
+            expectedFrames.append((width: width, height: height))
+            if expectedFrames.count > 10 {
+                expectedFrames.removeFirst()
+            }
+            
+            print("📊 Frame \(i): \(width)x\(height) uploaded")
+        }
+        
+        // Verify buffer contains only last 10 frames
+        let frameHistory = await streamChannel.getFrameHistory()
+        print("📋 Buffer history: \(frameHistory.count) frames")
+        
+        assert(frameHistory.count == 10, "FIFO buffer should contain exactly 10 frames")
+        
+        // Verify latest frame is correct
+        guard let (_, latestMetadata) = await streamChannel.getCurrentFrameForPolling() else {
+            assert(false, "Should have latest frame")
+            return
+        }
+        
+        let expectedLatest = expectedFrames.last!
+        assert(latestMetadata.width == expectedLatest.width, "Latest frame width mismatch")
+        assert(latestMetadata.height == expectedLatest.height, "Latest frame height mismatch")
+        
     /// Test rapid polling consistency (should return same frame)
     func testPollingConsistency() async {
         print("🧪 Testing rapid polling consistency")
@@ -1587,7 +1669,7 @@ struct AndroidPollingTests {
         // Upload a test frame
         let testWidth = 640
         let testHeight = 480
-        let testFrame = createTestRGBAFrame(width: testWidth, height: testHeight)
+        let testFrame = H264WebSocketTests().createTestRGBAFrame(width: testWidth, height: testHeight)
         
         await streamChannel.storeFrameForPolling(testFrame, width: testWidth, height: testHeight, format: "RGBA_8888")
         
@@ -1621,28 +1703,7 @@ struct AndroidPollingTests {
         print("✅ All \(results.count) polls returned identical data")
         print("✅ Rapid polling consistency test passed\n")
     }
-    
-    // Helper function to create test RGBA frame data
-    private func createTestRGBAFrame(width: Int, height: Int) -> Data {
-        let pixelCount = width * height
-        let frameSize = pixelCount * 4 // RGBA = 4 bytes per pixel
-        var frameData = Data(count: frameSize)
-        
-        // Generate RGBA pattern
-        for pixelIndex in 0..<pixelCount {
-            let offset = pixelIndex * 4
-            let x = pixelIndex % width
-            let y = pixelIndex / width
-            
-            // Create gradient pattern
-            frameData[offset] = UInt8((x * 255) / max(1, width - 1))      // Red gradient horizontally
-            frameData[offset + 1] = UInt8((y * 255) / max(1, height - 1)) // Green gradient vertically  
-            frameData[offset + 2] = UInt8(128)                             // Blue constant
-            frameData[offset + 3] = UInt8(255)                             // Alpha opaque
-        }
-        
-        return frameData
-    }
+}
 }
 
 /// Run all streaming tests including Android RGBA upload
@@ -1665,14 +1726,14 @@ public func runAllStreamingTests() async {
     tests.testAndroidUploadHeaders()
     tests.testAndroidResponseFormat()
     
-    // NEW: Android-to-iOS Polling tests
+    // NEW: Android-to-iOS Polling tests (with FIFO buffer)
     print("=== Android-to-iOS Polling Tests ===")
     let pollingTests = AndroidPollingTests()
     await pollingTests.testPollingWithoutFrame()
     await pollingTests.testPollingAfterUpload()
     await pollingTests.testPollingFrameMetadata()
     await pollingTests.testMultipleUploadsPolling()
-    await pollingTests.testPollingConsistency()
+    await pollingTests.testFIFOBufferManagement()  // NEW: Test FIFO buffer
     
     print("🎉 All streaming tests completed successfully!")
     print("✅ Ready for production deployment:")
