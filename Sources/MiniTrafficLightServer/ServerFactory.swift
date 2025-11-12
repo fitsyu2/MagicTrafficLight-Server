@@ -76,6 +76,8 @@ actor YUVStreamChannel {
         
         print("📱 Android frame stored in FIFO buffer: \(frameData.count) bytes, \(width)x\(height), format: \(format)")
         print("📱 Buffer status: \(frameBuffer.count)/\(maxBufferSize) frames")
+        print("📱 Frame timestamp: \(metadata.timestamp) (for polling timing analysis)")
+        print("🟢 FRESH FRAME AVAILABLE! Frame ready for iOS polling")
     }
     func getCurrentFrameForPolling() -> (data: Data, metadata: FrameMetadata)? {
         // Return latest frame from FIFO buffer if available
@@ -84,8 +86,20 @@ actor YUVStreamChannel {
             return nil 
         }
         
+        // Calculate frame age for debugging
+        let now = Date().timeIntervalSince1970
+        let frameAge = now - latestFrame.metadata.timestamp
+        let frameAgeMs = Int(frameAge * 1000)
+        
         print("📱 getCurrentFrameForPolling: Serving latest frame from FIFO buffer \(latestFrame.metadata.width)x\(latestFrame.metadata.height)")
-        print("📱 Buffer contains \(frameBuffer.count) frames, serving newest")
+        print("📱 Buffer contains \(frameBuffer.count) frames, serving newest (age: \(frameAgeMs)ms)")
+        
+        // Warn if frame is getting stale (older than 200ms indicates slow polling)
+        if frameAgeMs > 200 {
+            print("⚠️ Frame is \(frameAgeMs)ms old - may indicate slow polling or infrequent uploads")
+        } else if frameAgeMs < 50 {
+            print("✅ Fresh frame: only \(frameAgeMs)ms old")
+        }
         
         return (data: latestFrame.data, metadata: latestFrame.metadata)
     }
@@ -535,10 +549,31 @@ See Postman collection for more examples.
             "contentType": .string(request.headers[.contentType] ?? "unknown")
         ])
         
+        // DEBUG: Log all received headers to see what Android actually sent
+        context.logger.info("received headers from android", metadata: [
+            "allHeaders": .string(String(describing: request.headers))
+        ])
+        for header in request.headers {
+            context.logger.info("header detail", metadata: [
+                "name": .string(String(describing: header.name)),
+                "value": .string(header.value)
+            ])
+        }
+        
         // Extract metadata from headers (CRITICAL: parse actual Android dimensions)
-        let width = Int(request.headers[HTTPField.Name("X-Frame-Width")!] ?? "") ?? 1920
-        let height = Int(request.headers[HTTPField.Name("X-Frame-Height")!] ?? "") ?? 1080  
-        let format = request.headers[HTTPField.Name("X-Frame-Format")!] ?? "RGBA_8888"
+        let widthHeader = request.headers[HTTPField.Name("X-Frame-Width")!]
+        let heightHeader = request.headers[HTTPField.Name("X-Frame-Height")!]
+        let formatHeader = request.headers[HTTPField.Name("X-Frame-Format")!]
+        
+        context.logger.info("header parsing debug", metadata: [
+            "widthHeader": .string(widthHeader ?? "nil"),
+            "heightHeader": .string(heightHeader ?? "nil"), 
+            "formatHeader": .string(formatHeader ?? "nil")
+        ])
+        
+        let width = Int(widthHeader ?? "") ?? 1920
+        let height = Int(heightHeader ?? "") ?? 1080  
+        let format = formatHeader ?? "RGBA_8888"
         
         context.logger.info("android rgba frame metadata", metadata: [
             "width": .string("\(width)"),
@@ -595,15 +630,24 @@ See Postman collection for more examples.
     
     // GET /api/android/frame/latest - iOS client polls for latest Android RGBA frame
     httpRouter.get("api/android/frame/latest") { request, context -> Response in
-        context.logger.info("ios client polling for latest android frame")
+        let pollTime = Date().timeIntervalSince1970
+        context.logger.info("ios client polling for latest android frame", metadata: [
+            "pollTimestamp": .string("\(pollTime)")
+        ])
         
         // Get the latest frame from the global stream channel
         if let frameInfo = await globalStreamChannel.getCurrentFrameForPolling() {
+            let frameAge = pollTime - frameInfo.metadata.timestamp
+            let frameAgeMs = Int(frameAge * 1000)
+            
             context.logger.info("serving android frame to ios client", metadata: [
                 "frameSize": .string("\(frameInfo.data.count)"),
                 "format": .string(frameInfo.metadata.format),
                 "width": .string("\(frameInfo.metadata.width)"),
-                "height": .string("\(frameInfo.metadata.height)")
+                "height": .string("\(frameInfo.metadata.height)"),
+                "frameAge": .string("\(frameAgeMs)ms"),
+                "frameTimestamp": .string("\(frameInfo.metadata.timestamp)"),
+                "pollTimestamp": .string("\(pollTime)")
             ])
             
             // Create response with frame data and metadata in headers
