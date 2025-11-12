@@ -108,14 +108,14 @@ actor YUVStreamChannel {
         
         print("🚀 Direct broadcasting frame (\(frameData.count) bytes) to \(connectedClients.count) clients on stream \(requestId)")
         
-        var successfulBroadcasts = 0
+        // Use the client count directly instead of tracking successful broadcasts
+        let clientCount = connectedClients.count
         for (clientId, outbound) in connectedClients {
             Task {
                 do {
                     let buffer = ByteBuffer(bytes: frameData)
                     try await outbound.write(.binary(buffer))
                     print("✅ Direct frame sent to client \(clientId)")
-                    successfulBroadcasts += 1
                 } catch {
                     print("❌ Failed to send direct frame to client \(clientId): \(error)")
                     // Note: Can't modify connectedClients here due to actor isolation
@@ -123,7 +123,7 @@ actor YUVStreamChannel {
             }
         }
         
-        return connectedClients.count // Return total attempted (actual success count would need more complex tracking)
+        return clientCount // Return total attempted (simpler than tracking concurrent success count)
     }
 }
 
@@ -439,9 +439,9 @@ See Postman collection for more examples.
         
         // Collect the request body (RGBA frame data)
         let frameData = try await request.body.collect(upTo: 50 * 1024 * 1024) // 50MB max for large RGBA frames
-        let frameBytes = Data(buffer: frameData)
+        let frameBytes = Data(frameData.readableBytesView)
         
-        context.logger.error("android rgba frame received", metadata: [
+        context.logger.info("android rgba frame received", metadata: [
             "frameSize": .string("\(frameBytes.count)"),
             "contentType": .string(request.headers[.contentType] ?? "unknown")
         ])
