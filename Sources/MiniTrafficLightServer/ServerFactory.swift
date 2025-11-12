@@ -718,13 +718,17 @@ See Postman collection for more examples.
 
     // WS /ws/h264/helper - Helper uploads H.264 frames 
     wsRouter.ws("/ws/h264/helper") { request, context in
-        .upgrade([:])
+        context.logger.info("h264 helper upgrade requested")
+        return .upgrade([:])
     } onUpgrade: { inbound, outbound, context in
         let connectionId = UUID().uuidString
         context.logger.info("h264 helper connected", metadata: ["connectionId": .string(connectionId)])
         
         do {
+            context.logger.info("h264 helper starting message loop", metadata: ["connectionId": .string(connectionId)])
             for try await message in inbound.messages(maxSize: 1<<20) { // 1MB max for H.264 frames (much smaller!)
+                context.logger.debug("h264 helper received message", metadata: ["messageType": .string("\(type(of: message))")])
+                
                 switch message {
                 case .binary(let buffer):
                     // H.264 format: metadata(optional) + raw H.264 NAL units
@@ -732,23 +736,32 @@ See Postman collection for more examples.
                     let h264Data = mutableBuffer.readBytes(length: mutableBuffer.readableBytes) ?? []
                     
                     context.logger.info("received h264 frame", metadata: [
-                        "frameSize": .string("\(h264Data.count)")
+                        "connectionId": .string(connectionId),
+                        "frameSize": .string("\(h264Data.count)"),
+                        "bufferReadable": .string("\(buffer.readableBytes)")
                     ])
-                    
-                    print("🎬 H.264 frame received: \(h264Data.count) bytes (perfect for AI analysis)")
                     
                     // Send to global stream channel
                     await globalStreamChannel.receiveFrame(Data(h264Data))
                     
                 case .text(let string):
-                    context.logger.info("h264 helper control", metadata: ["message": .string(string)])
+                    context.logger.info("h264 helper control message", metadata: [
+                        "connectionId": .string(connectionId),
+                        "message": .string(string)
+                    ])
                 
                 @unknown default:
-                    context.logger.warning("unsupported h264 message type")
+                    context.logger.warning("h264 unsupported message type", metadata: [
+                        "connectionId": .string(connectionId),
+                        "messageType": .string("\(type(of: message))")
+                    ])
                 }
             }
         } catch {
-            context.logger.error("h264 helper error", metadata: ["error": .string("\(error)")])
+            context.logger.error("h264 helper error", metadata: [
+                "connectionId": .string(connectionId),
+                "error": .string("\(error)")
+            ])
         }
         
         context.logger.info("h264 helper disconnected", metadata: ["connectionId": .string(connectionId)])
@@ -767,10 +780,16 @@ See Postman collection for more examples.
         
         do {
             for try await message in inbound.messages(maxSize: 1024) {
-                context.logger.info("h264 client message", metadata: ["message": .string("\(message)")])
+                context.logger.info("h264 client message", metadata: [
+                    "connectionId": .string(connectionId),
+                    "message": .string("\(message)")
+                ])
             }
         } catch {
-            context.logger.error("h264 client error", metadata: ["error": .string("\(error)")])
+            context.logger.error("h264 client error", metadata: [
+                "connectionId": .string(connectionId),
+                "error": .string("\(error)")
+            ])
         }
         
         await globalStreamChannel.removeClient(connectionId)
