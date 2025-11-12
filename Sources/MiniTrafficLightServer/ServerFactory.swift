@@ -15,6 +15,7 @@ import HTTPTypes
 actor YUVStreamChannel {
     let requestId: String
     private var currentFrame: Data?
+    private var storedFrameMetadata: FrameMetadata?
     private var connectedClients: [String: WebSocketOutboundWriter] = [:]
     
     init(requestId: String) {
@@ -43,6 +44,49 @@ actor YUVStreamChannel {
     /// Gets current buffered frame
     func getCurrentFrame() -> Data? {
         return currentFrame
+    }
+    
+    /// Stores frame for polling (from Android HTTP uploads)
+    func storeFrameForPolling(_ frameData: Data, width: Int, height: Int, format: String) {
+        self.currentFrame = frameData
+        self.storedFrameMetadata = FrameMetadata(
+            width: width,
+            height: height,
+            format: format,
+            timestamp: Date().timeIntervalSince1970,
+            frameSize: frameData.count
+        )
+        print("📱 Android frame stored for polling: \(frameData.count) bytes, \(width)x\(height), format: \(format)")
+    }
+    func getCurrentFrameForPolling() -> (data: Data, metadata: FrameMetadata)? {
+        guard let frame = currentFrame else { 
+            print("📱 getCurrentFrameForPolling: No current frame available")
+            return nil 
+        }
+        
+        // Use stored metadata if available (from Android upload), otherwise default values
+        if let stored = storedFrameMetadata {
+            print("📱 getCurrentFrameForPolling: Using stored metadata \(stored.width)x\(stored.height)")
+            return (data: frame, metadata: stored)
+        } else {
+            print("📱 getCurrentFrameForPolling: Using default metadata (no stored metadata)")
+            let defaultMetadata = FrameMetadata(
+                width: 1920,  // Default HD width for legacy frames
+                height: 1080, // Default HD height
+                format: "RGBA_8888",
+                timestamp: Date().timeIntervalSince1970,
+                frameSize: frame.count
+            )
+            return (data: frame, metadata: defaultMetadata)
+        }
+    }
+    
+    struct FrameMetadata: Codable {
+        let width: Int
+        let height: Int
+        let format: String
+        let timestamp: TimeInterval
+        let frameSize: Int
     }
     
     /// Adds an iOS WebSocket client to receive frames
@@ -322,6 +366,7 @@ Endpoints:
 * GET /help/status - Get system status  
 * WS /ws/help - WebSocket for help requests
 * POST /api/android/frame - Android helper uploads RGBA_8888 frame data
+* GET /api/android/frame/latest - iOS client polls for latest Android RGBA frame
 
 Android Frame Upload:
 POST /api/android/frame
@@ -338,6 +383,26 @@ Response:
   "message": "RGBA frame broadcast to N iOS clients",
   "frameSize": 8294400,
   "clientCount": 2,
+  "timestamp": "2025-11-12T10:30:00Z"
+}
+
+iOS Frame Polling:
+GET /api/android/frame/latest
+Headers: None required
+Response (Success - 200):
+  Headers:
+    Content-Type: application/octet-stream
+    X-Frame-Width: 1920
+    X-Frame-Height: 1080  
+    X-Frame-Format: RGBA_8888
+    X-Frame-Timestamp: 1699785000.123
+    X-Frame-Size: 8294400
+  Body: Raw RGBA_8888 frame data
+
+Response (No Frame - 404):
+{
+  "success": false,
+  "message": "No Android frame available",
   "timestamp": "2025-11-12T10:30:00Z"
 }
 
@@ -470,8 +535,11 @@ See Postman collection for more examples.
             }
         }
         
-        // DIRECT BROADCAST: Send immediately to all connected iOS clients (no storage)
+        // BROADCAST AND STORE: Send immediately to all connected iOS clients AND store for polling
         let clientCount = await globalStreamChannel.broadcastFrameDirectly(frameBytes)
+        
+        // Store frame for iOS HTTP polling
+        await globalStreamChannel.storeFrameForPolling(frameBytes, width: width, height: height, format: format)
         
         let processingTime = Date().timeIntervalSince(startTime)
         
@@ -488,6 +556,63 @@ See Postman collection for more examples.
             clientCount: clientCount,
             timestamp: ISO8601DateFormatter().string(from: startTime)
         )
+    }
+    
+    // GET /api/android/frame/latest - iOS client polls for latest Android RGBA frame
+    httpRouter.get("api/android/frame/latest") { request, context -> Response in
+        context.logger.info("ios client polling for latest android frame")
+        
+        // Get the latest frame from the global stream channel
+        if let frameInfo = await globalStreamChannel.getCurrentFrameForPolling() {
+            context.logger.info("serving android frame to ios client", metadata: [
+                "frameSize": .string("\(frameInfo.data.count)"),
+                "format": .string(frameInfo.metadata.format),
+                "width": .string("\(frameInfo.metadata.width)"),
+                "height": .string("\(frameInfo.metadata.height)")
+            ])
+            
+            // Create response with frame data and metadata in headers
+            var buffer = ByteBufferAllocator().buffer(capacity: frameInfo.data.count)
+            buffer.writeBytes(frameInfo.data)
+            
+            var headers = HTTPFields()
+            headers[.contentType] = "application/octet-stream"
+            headers[HTTPField.Name("X-Frame-Width")!] = String(frameInfo.metadata.width)
+            headers[HTTPField.Name("X-Frame-Height")!] = String(frameInfo.metadata.height)
+            headers[HTTPField.Name("X-Frame-Format")!] = frameInfo.metadata.format
+            headers[HTTPField.Name("X-Frame-Timestamp")!] = String(frameInfo.metadata.timestamp)
+            headers[HTTPField.Name("X-Frame-Size")!] = String(frameInfo.metadata.frameSize)
+            
+            return Response(
+                status: .ok,
+                headers: headers,
+                body: .init(byteBuffer: buffer)
+            )
+        } else {
+            context.logger.info("no android frame available for ios client")
+            
+            // Return 404 when no frame is available
+            struct ErrorResponse: Codable {
+                let success: Bool
+                let message: String
+                let timestamp: String
+            }
+            
+            let errorResponse = ErrorResponse(
+                success: false,
+                message: "No Android frame available",
+                timestamp: ISO8601DateFormatter().string(from: Date())
+            )
+            let errorData = try JSONEncoder().encode(errorResponse)
+            var errorBuffer = ByteBufferAllocator().buffer(capacity: errorData.count)
+            errorBuffer.writeBytes(errorData)
+            
+            return Response(
+                status: .notFound,
+                headers: [.contentType: "application/json"],
+                body: .init(byteBuffer: errorBuffer)
+            )
+        }
     }
 
     // WebSocket router: only routes that can upgrade
@@ -1297,6 +1422,229 @@ class H264WebSocketTests {
     }
 }
 
+/// Test suite for Android-to-iOS HTTP polling functionality
+struct AndroidPollingTests {
+    
+    /// Test polling when no frame is available (should return 404)
+    func testPollingWithoutFrame() async {
+        print("🧪 Testing polling without frame (expect 404)")
+        
+        let streamChannel = YUVStreamChannel(requestId: "test-polling-empty")
+        
+        // Poll for frame when none exists
+        let result = await streamChannel.getCurrentFrameForPolling()
+        
+        if result == nil {
+            print("✅ Polling empty channel correctly returns nil")
+        } else {
+            print("❌ Expected nil but got frame data")
+            assert(false, "Polling should return nil when no frame exists")
+        }
+        
+        print("✅ Polling without frame test passed\n")
+    }
+    
+    /// Test polling after uploading a frame (should return 200 with correct data)
+    func testPollingAfterUpload() async {
+        print("🧪 Testing polling after Android frame upload")
+        
+        let streamChannel = YUVStreamChannel(requestId: "test-polling-upload")
+        
+        // Create test frame
+        let testWidth = 320
+        let testHeight = 240
+        let testFormat = "RGBA_8888"
+        let testFrame = createTestRGBAFrame(width: testWidth, height: testHeight)
+        
+        print("📱 Uploading test frame: \(testWidth)x\(testHeight), \(testFrame.count) bytes")
+        
+        // Store frame (simulating Android upload)
+        await streamChannel.storeFrameForPolling(testFrame, width: testWidth, height: testHeight, format: testFormat)
+        
+        // Poll for the frame
+        let result = await streamChannel.getCurrentFrameForPolling()
+        
+        guard let (frameData, _) = result else {
+            print("❌ Polling returned nil after frame upload")
+            assert(false, "Should return frame after upload")
+            return
+        }
+        
+        // Verify frame data
+        if frameData.count == testFrame.count {
+            print("✅ Frame data size matches: \(frameData.count) bytes")
+        } else {
+            print("❌ Frame data size mismatch: expected \(testFrame.count), got \(frameData.count)")
+            assert(false, "Frame data size mismatch")
+        }
+        
+        // Verify frame content (first few bytes)
+        if frameData.prefix(16) == testFrame.prefix(16) {
+            print("✅ Frame data content matches")
+        } else {
+            print("❌ Frame data content mismatch")
+            assert(false, "Frame data content mismatch")
+        }
+        
+        print("✅ Polling after upload test passed\n")
+    }
+    
+    /// Test that polling returns correct metadata from upload headers
+    func testPollingFrameMetadata() async {
+        print("🧪 Testing polling frame metadata accuracy")
+        
+        let streamChannel = YUVStreamChannel(requestId: "test-polling-metadata")
+        
+        // Test different frame sizes
+        let testCases = [
+            (width: 640, height: 480, format: "RGBA_8888"),
+            (width: 1280, height: 720, format: "RGBA_8888"),
+            (width: 1920, height: 1080, format: "RGBA_8888")
+        ]
+        
+        for (testWidth, testHeight, testFormat) in testCases {
+            print("📊 Testing \(testWidth)x\(testHeight) metadata")
+            
+            let testFrame = createTestRGBAFrame(width: testWidth, height: testHeight)
+            
+            // Store frame with specific metadata
+            await streamChannel.storeFrameForPolling(testFrame, width: testWidth, height: testHeight, format: testFormat)
+            
+            // Poll and verify metadata
+            guard let (_, metadata) = await streamChannel.getCurrentFrameForPolling() else {
+                print("❌ Failed to retrieve frame for metadata test")
+                assert(false, "Frame retrieval failed")
+                return
+            }
+            
+            // Verify all metadata fields
+            assert(metadata.width == testWidth, "Width mismatch: expected \(testWidth), got \(metadata.width)")
+            assert(metadata.height == testHeight, "Height mismatch: expected \(testHeight), got \(metadata.height)")
+            assert(metadata.format == testFormat, "Format mismatch: expected \(testFormat), got \(metadata.format)")
+            assert(metadata.frameSize == testFrame.count, "Frame size mismatch: expected \(testFrame.count), got \(metadata.frameSize)")
+            
+            // Verify timestamp is recent (within last few seconds)
+            let now = Date().timeIntervalSince1970
+            let timestampAge = now - metadata.timestamp
+            assert(timestampAge >= 0 && timestampAge < 10, "Timestamp too old: \(timestampAge) seconds")
+            
+            print("✅ Metadata correct: \(metadata.width)x\(metadata.height), \(metadata.format), \(metadata.frameSize) bytes")
+        }
+        
+        print("✅ Frame metadata test passed\n")
+    }
+    
+    /// Test multiple frame uploads and verify polling returns the latest
+    func testMultipleUploadsPolling() async {
+        print("🧪 Testing multiple uploads with polling (latest frame)")
+        
+        let streamChannel = YUVStreamChannel(requestId: "test-polling-multiple")
+        
+        // Upload multiple frames with different sizes
+        let frames = [
+            (width: 100, height: 100),  // 40,000 bytes
+            (width: 200, height: 150),  // 120,000 bytes  
+            (width: 320, height: 240)   // 307,200 bytes
+        ]
+        
+        var expectedLatestSize = 0
+        var expectedLatestDimensions = (0, 0)
+        
+        for (i, (width, height)) in frames.enumerated() {
+            let frame = createTestRGBAFrame(width: width, height: height)
+            expectedLatestSize = frame.count
+            expectedLatestDimensions = (width, height)
+            
+            print("📤 Upload \(i+1): \(width)x\(height), \(frame.count) bytes")
+            await streamChannel.storeFrameForPolling(frame, width: width, height: height, format: "RGBA_8888")
+            
+            // Small delay between uploads
+            try? await Task.sleep(nanoseconds: 10_000_000) // 10ms
+        }
+        
+        // Poll and verify we get the latest frame
+        guard let (frameData, metadata) = await streamChannel.getCurrentFrameForPolling() else {
+            print("❌ Failed to retrieve latest frame")
+            assert(false, "Latest frame retrieval failed")
+            return
+        }
+        
+        // Verify latest frame
+        assert(frameData.count == expectedLatestSize, "Latest frame size mismatch")
+        assert(metadata.width == expectedLatestDimensions.0, "Latest frame width mismatch")
+        assert(metadata.height == expectedLatestDimensions.1, "Latest frame height mismatch")
+        
+        print("✅ Latest frame correct: \(metadata.width)x\(metadata.height), \(frameData.count) bytes")
+        print("✅ Multiple uploads polling test passed\n")
+    }
+    
+    /// Test rapid polling consistency (should return same frame)
+    func testPollingConsistency() async {
+        print("🧪 Testing rapid polling consistency")
+        
+        let streamChannel = YUVStreamChannel(requestId: "test-polling-consistency")
+        
+        // Upload a test frame
+        let testWidth = 640
+        let testHeight = 480
+        let testFrame = createTestRGBAFrame(width: testWidth, height: testHeight)
+        
+        await streamChannel.storeFrameForPolling(testFrame, width: testWidth, height: testHeight, format: "RGBA_8888")
+        
+        // Perform multiple rapid polls
+        var results: [(Data, YUVStreamChannel.FrameMetadata)] = []
+        
+        for i in 1...5 {
+            guard let result = await streamChannel.getCurrentFrameForPolling() else {
+                print("❌ Poll \(i) failed")
+                assert(false, "Rapid polling failed")
+                return
+            }
+            results.append(result)
+            print("📊 Poll \(i): \(result.0.count) bytes, \(result.1.width)x\(result.1.height)")
+        }
+        
+        // Verify all polls return identical data
+        let firstResult = results[0]
+        let firstData = firstResult.0
+        let firstMetadata = firstResult.1
+        
+        for (i, (data, metadata)) in results.enumerated() {
+            assert(data.count == firstData.count, "Poll \(i+1) data size differs")
+            assert(data == firstData, "Poll \(i+1) data content differs")
+            assert(metadata.width == firstMetadata.width, "Poll \(i+1) width differs")
+            assert(metadata.height == firstMetadata.height, "Poll \(i+1) height differs")
+            assert(metadata.format == firstMetadata.format, "Poll \(i+1) format differs")
+            assert(metadata.frameSize == firstMetadata.frameSize, "Poll \(i+1) frame size differs")
+        }
+        
+        print("✅ All \(results.count) polls returned identical data")
+        print("✅ Rapid polling consistency test passed\n")
+    }
+    
+    // Helper function to create test RGBA frame data
+    private func createTestRGBAFrame(width: Int, height: Int) -> Data {
+        let pixelCount = width * height
+        let frameSize = pixelCount * 4 // RGBA = 4 bytes per pixel
+        var frameData = Data(count: frameSize)
+        
+        // Generate RGBA pattern
+        for pixelIndex in 0..<pixelCount {
+            let offset = pixelIndex * 4
+            let x = pixelIndex % width
+            let y = pixelIndex / width
+            
+            // Create gradient pattern
+            frameData[offset] = UInt8((x * 255) / max(1, width - 1))      // Red gradient horizontally
+            frameData[offset + 1] = UInt8((y * 255) / max(1, height - 1)) // Green gradient vertically  
+            frameData[offset + 2] = UInt8(128)                             // Blue constant
+            frameData[offset + 3] = UInt8(255)                             // Alpha opaque
+        }
+        
+        return frameData
+    }
+}
+
 /// Run all streaming tests including Android RGBA upload
 public func runAllStreamingTests() async {
     let tests = H264WebSocketTests()
@@ -1316,6 +1664,15 @@ public func runAllStreamingTests() async {
     tests.testRGBAFrameValidation()
     tests.testAndroidUploadHeaders()
     tests.testAndroidResponseFormat()
+    
+    // NEW: Android-to-iOS Polling tests
+    print("=== Android-to-iOS Polling Tests ===")
+    let pollingTests = AndroidPollingTests()
+    await pollingTests.testPollingWithoutFrame()
+    await pollingTests.testPollingAfterUpload()
+    await pollingTests.testPollingFrameMetadata()
+    await pollingTests.testMultipleUploadsPolling()
+    await pollingTests.testPollingConsistency()
     
     print("🎉 All streaming tests completed successfully!")
     print("✅ Ready for production deployment:")
