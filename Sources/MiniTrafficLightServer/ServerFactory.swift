@@ -53,7 +53,7 @@ actor YUVStreamChannel {
         if let currentFrame = self.currentFrame {
             Task {
                 do {
-                    try await outbound.write(.binary(ByteBuffer(data: currentFrame)))
+                    try await outbound.write(.binary(ByteBuffer(bytes: currentFrame)))
                     print("📺 Sent current frame to new client \(clientId)")
                 } catch {
                     print("❌ Failed to send current frame to new client \(clientId): \(error)")
@@ -86,7 +86,7 @@ actor YUVStreamChannel {
         for (clientId, outbound) in connectedClients {
             Task {
                 do {
-                    let buffer = ByteBuffer(data: frameData)
+                    let buffer = ByteBuffer(bytes: frameData)
                     try await outbound.write(.binary(buffer))
                     print("✅ Frame sent to client \(clientId)")
                 } catch {
