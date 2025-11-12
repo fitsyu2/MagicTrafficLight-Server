@@ -24,7 +24,7 @@ actor YUVStreamChannel {
     /// Receives a YUV frame from helper via WebSocket
     func receiveFrame(_ frameData: Data) {
         self.currentFrame = frameData
-        print("📺 Frame stored for \(requestId): \(frameData.count) bytes")
+        print("📺 Frame stored for \(requestId): \(frameData.count) bytes - \(connectedClients.count) clients connected")
         
         // Immediately broadcast to all connected iOS clients
         Task {
@@ -48,6 +48,7 @@ actor YUVStreamChannel {
     func addClient(_ clientId: String, outbound: WebSocketOutboundWriter) {
         connectedClients[clientId] = outbound
         print("📱 Client \(clientId) connected to stream \(requestId) - \(connectedClients.count) total clients")
+        print("🔍 DEBUG: Current connected clients: \(Array(connectedClients.keys))")
         
         // Send current frame to new client if available
         if let currentFrame = self.currentFrame {
@@ -60,6 +61,8 @@ actor YUVStreamChannel {
                     connectedClients.removeValue(forKey: clientId)
                 }
             }
+        } else {
+            print("📺 No current frame to send to new client \(clientId)")
         }
     }
     
@@ -84,15 +87,15 @@ actor YUVStreamChannel {
         print("📡 Broadcasting frame (\(frameData.count) bytes) to \(connectedClients.count) clients on stream \(requestId)")
         
         for (clientId, outbound) in connectedClients {
-            Task {
+            Task { [weak self] in
                 do {
                     let buffer = ByteBuffer(bytes: frameData)
                     try await outbound.write(.binary(buffer))
                     print("✅ Frame sent to client \(clientId)")
                 } catch {
                     print("❌ Failed to send frame to client \(clientId): \(error)")
-                    // Mark for removal (can't modify during iteration)
-                    // This will be cleaned up on next broadcast or when client explicitly disconnects
+                    // Remove dead connection
+                    await self?.removeClient(clientId)
                 }
             }
         }
@@ -752,7 +755,9 @@ See Postman collection for more examples.
                         "frameSize": .string("\(frameData.count)")
                     ])
                     
-                    // Send to global stream channel
+                    print("🔍 DEBUG: Broadcasting frame to clients - frame size: \(frameData.count) bytes")
+                    
+                    // Send to global stream channel - pass the full frame data (just YUV, no header needed for iOS)
                     await globalStreamChannel.receiveFrame(Data(frameData))
                     
                 case .text(let string):
