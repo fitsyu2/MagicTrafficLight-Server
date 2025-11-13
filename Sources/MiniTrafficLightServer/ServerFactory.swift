@@ -384,6 +384,95 @@ public func createApplication() -> some ApplicationProtocol {
                 print("⚠️ Connection \(connectionId) not found in registry")
             }
         }
+        
+        /// Broadcasts a text message to all connected clients except the sender
+        func broadcastToAllExcept(senderId: String, message: String, logger: Logger) async {
+            let allConnections = Array(connections.keys)
+            let recipientCount = allConnections.count - 1 // Exclude sender
+            
+            logger.info("broadcasting message to all except sender", metadata: [
+                "senderId": .string(senderId),
+                "totalConnections": .string("\(allConnections.count)"),
+                "recipients": .string("\(recipientCount)")
+            ])
+            
+            for connectionId in allConnections {
+                guard connectionId != senderId else { continue } // Skip sender
+                
+                if let outbound = connections[connectionId] {
+                    do {
+                        try await outbound.write(.text(message))
+                        logger.debug("message broadcast to connection", metadata: ["recipientId": .string(connectionId)])
+                    } catch {
+                        logger.warning("failed to broadcast to connection", metadata: [
+                            "recipientId": .string(connectionId),
+                            "error": .string("\(error)")
+                        ])
+                        // Remove dead connection
+                        connections.removeValue(forKey: connectionId)
+                        locationSubscribers.remove(connectionId)
+                    }
+                }
+            }
+        }
+        
+        /// Broadcasts a text message to all connected clients (including sender)
+        func broadcastToAll(message: String, logger: Logger) async {
+            let allConnections = Array(connections.keys)
+            
+            logger.info("broadcasting message to all clients", metadata: [
+                "totalConnections": .string("\(allConnections.count)")
+            ])
+            
+            for connectionId in allConnections {
+                if let outbound = connections[connectionId] {
+                    do {
+                        try await outbound.write(.text(message))
+                        logger.debug("message broadcast to connection", metadata: ["recipientId": .string(connectionId)])
+                    } catch {
+                        logger.warning("failed to broadcast to connection", metadata: [
+                            "recipientId": .string(connectionId),
+                            "error": .string("\(error)")
+                        ])
+                        // Remove dead connection
+                        connections.removeValue(forKey: connectionId)
+                        locationSubscribers.remove(connectionId)
+                    }
+                }
+            }
+        }
+        
+        /// Broadcasts binary data to all connected clients except the sender
+        func broadcastBinaryToAllExcept(senderId: String, data: ByteBuffer, logger: Logger) async {
+            let allConnections = Array(connections.keys)
+            let recipientCount = allConnections.count - 1 // Exclude sender
+            
+            logger.info("broadcasting binary data to all except sender", metadata: [
+                "senderId": .string(senderId),
+                "dataSize": .string("\(data.readableBytes)"),
+                "totalConnections": .string("\(allConnections.count)"),
+                "recipients": .string("\(recipientCount)")
+            ])
+            
+            for connectionId in allConnections {
+                guard connectionId != senderId else { continue } // Skip sender
+                
+                if let outbound = connections[connectionId] {
+                    do {
+                        try await outbound.write(.binary(data))
+                        logger.debug("binary data broadcast to connection", metadata: ["recipientId": .string(connectionId)])
+                    } catch {
+                        logger.warning("failed to broadcast binary to connection", metadata: [
+                            "recipientId": .string(connectionId),
+                            "error": .string("\(error)")
+                        ])
+                        // Remove dead connection
+                        connections.removeValue(forKey: connectionId)
+                        locationSubscribers.remove(connectionId)
+                    }
+                }
+            }
+        }
     }
     
     let connectionRegistry = ConnectionRegistry()
@@ -403,6 +492,7 @@ Simple WebSocket API for help requests and traffic light control.
 Endpoints:
 * GET /help/status - Get system status  
 * WS /ws/help - WebSocket for help requests
+* WS /ws/broadcast - WebSocket for general message broadcasting
 * POST /api/android/frame - Android helper uploads RGBA_8888 frame data
 * GET /api/android/frame/latest - iOS client polls for latest Android RGBA frame
 
@@ -453,6 +543,48 @@ WebSocket Message Types:
 * status - Get system status
 * clear_requests - Clear all requests
 * list_requests - List all requests
+
+General Broadcasting WebSocket (/ws/broadcast):
+* Any message sent by a client is broadcast to all other connected clients
+* Text messages are automatically wrapped with sender metadata
+* Binary data (frame data) triggers a frame size notification to ALL clients, then data is broadcast to others
+* Each client receives a welcome message with their unique connectionId
+
+Sample Broadcasting Flow:
+
+1. Connect to /ws/broadcast
+2. Receive welcome message:
+{
+  "type": "welcome",
+  "data": {
+    "connectionId": "ABC123",
+    "message": "Connected to broadcast channel"
+  }
+}
+
+3. Send binary frame data
+4. All clients (including sender) receive frame info:
+{
+  "type": "frame_info",
+  "data": {
+    "frameSize": 921600,
+    "sender": "ABC123",
+    "timestamp": 1699785000.123,
+    "message": "Received frame data of 921600 bytes"
+  }
+}
+
+5. Other clients (excluding sender) receive the actual binary frame data
+
+6. Send text message - gets broadcast with sender info:
+{
+  "type": "custom_message", 
+  "data": { "content": "Hello everyone!" },
+  "_sender": {
+    "connectionId": "ABC123",
+    "timestamp": 1699785000.123
+  }
+}
 
 Sample Help Request Flow:
 
@@ -1042,6 +1174,106 @@ See Postman collection for more examples.
         await helpState.connectionClosed()
         await connectionRegistry.unregister(connectionId: connectionId)
         context.logger.info("ws help disconnected", metadata: ["connectionId": .string(connectionId)])
+    }
+
+    // MARK: - General Broadcasting WebSocket Endpoint
+
+    // WS /ws/broadcast - General purpose message broadcasting between clients
+    wsRouter.ws("/ws/broadcast") { request, context in
+        context.logger.info("broadcast websocket upgrade requested")
+        return .upgrade([:])
+    } onUpgrade: { inbound, outbound, context in
+        let connectionId = UUID().uuidString
+        context.logger.info("broadcast client connected", metadata: ["connectionId": .string(connectionId)])
+        
+        // Register this connection for broadcasting
+        await connectionRegistry.register(connectionId: connectionId, outbound: outbound)
+        
+        // Send welcome message
+        let welcomeMessage = """
+        {"type":"welcome","data":{"connectionId":"\(connectionId)","message":"Connected to broadcast channel"}}
+        """
+        try? await outbound.write(.text(welcomeMessage))
+        
+        do {
+            for try await message in inbound.messages(maxSize: 1<<20) { // 1MB max for general messages
+                context.logger.debug("broadcast message received", metadata: [
+                    "connectionId": .string(connectionId),
+                    "messageType": .string("\(type(of: message))")
+                ])
+                
+                switch message {
+                case .text(let messageText):
+                    context.logger.info("broadcasting text message", metadata: [
+                        "fromConnection": .string(connectionId),
+                        "messageLength": .string("\(messageText.count)")
+                    ])
+                    
+                    // Parse message to add sender info if it's JSON
+                    var broadcastMessage: String
+                    if let data = messageText.data(using: .utf8),
+                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        // Add sender metadata to JSON message
+                        var mutableJson = json
+                        mutableJson["_sender"] = ["connectionId": connectionId, "timestamp": Date().timeIntervalSince1970]
+                        if let updatedData = try? JSONSerialization.data(withJSONObject: mutableJson),
+                           let updatedText = String(data: updatedData, encoding: .utf8) {
+                            broadcastMessage = updatedText
+                        } else {
+                            broadcastMessage = messageText
+                        }
+                    } else {
+                        // For plain text, wrap in JSON with metadata
+                        broadcastMessage = """
+                        {"type":"broadcast","data":{"message":"\(messageText.replacingOccurrences(of: "\"", with: "\\\""))","_sender":{"connectionId":"\(connectionId)","timestamp":\(Date().timeIntervalSince1970)}}}
+                        """
+                    }
+                    
+                    // Broadcast to all other connected clients (exclude sender)
+                    await connectionRegistry.broadcastToAllExcept(senderId: connectionId, message: broadcastMessage, logger: context.logger)
+                    
+                case .binary(let buffer):
+                    let dataSize = buffer.readableBytes
+                    context.logger.info("broadcasting binary message", metadata: [
+                        "fromConnection": .string(connectionId),
+                        "dataSize": .string("\(dataSize)"),
+                        "messageCount": .string("Binary message received") // Add counter if needed
+                    ])
+                    
+                    // Check if this might be a complete frame or chunk
+                    let expectedRGBASize = 360 * 640 * 4  // 921,600 bytes
+                    let expectedH264Sizes = [26752, 2896, 19280, 5376, 4480] // From your test data
+                    
+                    let isCompleteFrame = dataSize == expectedRGBASize || expectedH264Sizes.contains(dataSize)
+                    let messageType = isCompleteFrame ? "complete_frame" : "frame_chunk"
+                    
+                    // Create a status message about the frame data size
+                    let frameSizeMessage = """
+                    {"type":"frame_info","data":{"frameSize":\(dataSize),"sender":"\(connectionId)","timestamp":\(Date().timeIntervalSince1970),"messageType":"\(messageType)","message":"Received \(messageType) of \(dataSize) bytes"}}
+                    """
+                    
+                    // First, broadcast the frame size info to all clients (including sender)
+                    await connectionRegistry.broadcastToAll(message: frameSizeMessage, logger: context.logger)
+                    
+                    // Then, broadcast the actual binary data to all other clients (exclude sender)
+                    await connectionRegistry.broadcastBinaryToAllExcept(senderId: connectionId, data: buffer, logger: context.logger)
+                
+                @unknown default:
+                    context.logger.warning("unknown message type received", metadata: [
+                        "connectionId": .string(connectionId)
+                    ])
+                }
+            }
+        } catch {
+            context.logger.error("broadcast client error", metadata: [
+                "connectionId": .string(connectionId),
+                "error": .string("\(error)")
+            ])
+        }
+        
+        // Cleanup on disconnect
+        await connectionRegistry.unregister(connectionId: connectionId)
+        context.logger.info("broadcast client disconnected", metadata: ["connectionId": .string(connectionId)])
     }
 
     // MARK: - H.264 Streaming WebSocket Endpoints (BEST for AI Analysis)
